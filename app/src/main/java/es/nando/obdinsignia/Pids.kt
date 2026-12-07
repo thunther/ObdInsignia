@@ -50,16 +50,22 @@ data class CustomPid(
 object CustomPidStore {
     private const val PREFS = "obd"
     private const val KEY = "custom_pids"
-    private const val KEY_DEFAULTS = "defaults_v1"
+    private const val KEY_DEFAULTS = "defaults_v2"
+
+    /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
+    private val OLD_DEFAULT_COMMANDS = setOf("22336A", "223039", "2220F2")
 
     /**
-     * PIDs de modo 22 para el FAP que usa la comunidad de Insignia (Torque Pro) en los 2.0 CDTI.
+     * PIDs de modo 22 del FAP para el Insignia 2.0 CDTI.
      * No son oficiales: si algún valor no cuadra, se edita o se borra desde la app.
      */
     private val DEFAULTS = listOf(
-        CustomPid("Saturación FAP", "7E0", "22336A", "A", "%"),
-        CustomPid("Km desde regeneración", "7E0", "223039", "A*256+B", "km"),
-        CustomPid("Fase regeneración", "7E0", "2220F2", "A", "")
+        CustomPid("Saturación FAP", "7E0", "223275", "A", "%"),
+        CustomPid("Regeneración activa", "7E0", "223274", "A*100/255", "%"),
+        CustomPid("Km desde regeneración", "7E0", "223277", "A*65536+B*256+C", "km"),
+        CustomPid("Temp. entrada FAP", "7E0", "223279", "A*5-40", "°C"),
+        CustomPid("Km medios entre regen.", "7E0", "223278", "A*65536+B*256+C", "km"),
+        CustomPid("Regen. interrumpidas", "7E0", "223047", "A*256+B", "")
     )
 
     fun load(ctx: Context): List<CustomPid> {
@@ -67,8 +73,9 @@ object CustomPidStore {
         val saved = readSaved(ctx)
         if (prefs.getBoolean(KEY_DEFAULTS, false)) return saved
 
-        // Primera vez: añadimos los PIDs del FAP que no estén ya
-        val merged = saved + DEFAULTS.filter { d -> saved.none { it.command == d.command } }
+        // Al actualizar: quitamos los PIDs antiguos y añadimos los nuevos que no estén ya
+        val kept = saved.filter { it.command !in OLD_DEFAULT_COMMANDS }
+        val merged = kept + DEFAULTS.filter { d -> kept.none { it.command == d.command } }
         save(ctx, merged)
         prefs.edit().putBoolean(KEY_DEFAULTS, true).apply()
         return merged
