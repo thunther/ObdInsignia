@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.ObdInsignia" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="colorAccent">#FF9800</item>
+        <item name="colorPrimary">#FF9800</item>
+    </style>
+</resources>

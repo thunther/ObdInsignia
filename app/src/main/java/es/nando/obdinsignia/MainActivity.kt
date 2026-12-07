@@ -1,0 +1,449 @@
+package es.nando.obdinsignia
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.Locale
+import kotlin.math.abs
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var grid: GridLayout
+    private lateinit var statusView: TextView
+    private lateinit var connectButton: Button
+
+    private val tiles = LinkedHashMap<String, Tile>()
+    private val values = HashMap<String, String>()
+
+    @Volatile private var customPids: List<CustomPid> = emptyList()
+    @Volatile private var connection: ObdConnection? = null
+    @Volatile private var consoleOpen = false
+    private var pollJob: Job? = null
+
+    private val prefs by lazy { getSharedPreferences("obd", MODE_PRIVATE) }
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (result.values.all { it }) showDevicePicker()
+            else toast("Sin permiso de Bluetooth no se puede conectar")
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        // Android 15+ dibuja bajo la barra de estado: dejamos margen para las barras del sistema
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById<View>(R.id.root)) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val pad = dp(8)
+            v.setPadding(bars.left + pad, bars.top + pad, bars.right + pad, bars.bottom + pad)
+            insets
+        }
+
+        grid = findViewById(R.id.grid)
+        statusView = findViewById(R.id.status)
+        connectButton = findViewById(R.id.btnConnect)
+
+        connectButton.setOnClickListener {
+            if (pollJob?.isActive == true) disconnect() else requestConnect()
+        }
+        findViewById<Button>(R.id.btnAddPid).setOnClickListener { showAddPidDialog() }
+        findViewById<Button>(R.id.btnConsole).setOnClickListener { showConsole() }
+
+        customPids = CustomPidStore.load(this)
+        buildGrid()
+        autoConnect()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        buildGrid()
+    }
+
+    override fun onDestroy() {
+        pollJob?.cancel()
+        connection?.close()
+        super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- Interfaz
+
+    private fun buildGrid() {
+        grid.removeAllViews()
+        tiles.clear()
+        grid.columnCount =
+            if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
+
+        for (p in StandardPids.ALL) addTile(p.key, p.label, p.unit, null)
+        addTile(KEY_BOOST, "Turbo", "bar", null)
+        addTile(KEY_VOLT, "Batería", "V", null)
+        for (c in customPids) addTile(c.key, c.name, c.unit, c)
+    }
+
+    private fun addTile(key: String, label: String, unit: String, custom: CustomPid?) {
+        val tile = Tile(label, unit, values[key] ?: "--", custom != null)
+        if (custom != null) {
+            tile.root.setOnLongClickListener { confirmDelete(custom); true }
+        }
+        val lp = GridLayout.LayoutParams(
+            GridLayout.spec(GridLayout.UNDEFINED),
+            GridLayout.spec(GridLayout.UNDEFINED, 1f)
+        ).apply {
+            width = 0
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+            val m = dp(6)
+            setMargins(m, m, m, m)
+        }
+        grid.addView(tile.root, lp)
+        tiles[key] = tile
+    }
+
+    private inner class Tile(label: String, unit: String, initial: String, isCustom: Boolean) {
+        val valueView: TextView = TextView(this@MainActivity).apply {
+            text = initial
+            textSize = 44f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        val root: LinearLayout = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+            background = GradientDrawable().apply {
+                setColor(if (isCustom) 0xFF1B2A3A.toInt() else 0xFF1E1E1E.toInt())
+                cornerRadius = dp(14).toFloat()
+            }
+            addView(makeText(label, 16f, 0xFFFF9800.toInt()))
+            addView(valueView)
+            addView(makeText(unit, 14f, 0xFFAAAAAA.toInt()))
+        }
+    }
+
+    private fun makeText(t: String, size: Float, color: Int) = TextView(this).apply {
+        text = t
+        textSize = size
+        setTextColor(color)
+        gravity = Gravity.CENTER
+    }
+
+    private fun show(key: String, text: String) = runOnUiThread {
+        values[key] = text
+        tiles[key]?.valueView?.text = text
+    }
+
+    private fun setStatus(text: String) = runOnUiThread { statusView.text = text }
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun fmt(v: Double?, decimals: Int): String =
+        if (v == null || v.isNaN() || v.isInfinite()) "--"
+        else String.format(Locale.getDefault(), "%.${decimals}f", v)
+
+    private fun fmtAuto(v: Double) = fmt(v, if (abs(v) >= 100) 0 else 2)
+
+    // ---------------------------------------------------------------- Bluetooth
+
+    private fun neededPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) arrayOf(Manifest.permission.BLUETOOTH_CONNECT)
+        else emptyArray()
+
+    private fun hasPermissions() = neededPermissions().all {
+        ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun bluetoothAdapter(): BluetoothAdapter? =
+        (getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+    private fun requestConnect() {
+        if (hasPermissions()) showDevicePicker() else permissionLauncher.launch(neededPermissions())
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun autoConnect() {
+        val address = prefs.getString("last_device", null) ?: return
+        if (!hasPermissions()) return
+        val adapter = bluetoothAdapter() ?: return
+        if (!adapter.isEnabled) return
+        try {
+            connectTo(adapter.getRemoteDevice(address))
+        } catch (e: IllegalArgumentException) {
+            // dirección guardada no válida
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun showDevicePicker() {
+        val adapter = bluetoothAdapter()
+        if (adapter == null) { toast("Este dispositivo no tiene Bluetooth"); return }
+        if (!adapter.isEnabled) { toast("Activa el Bluetooth"); return }
+
+        val devices = (adapter.bondedDevices?.toList() ?: emptyList()).sortedByDescending {
+            val n = (it.name ?: "").uppercase()
+            n.contains("VLINK") || n.contains("OBD") || n.contains("ELM")
+        }
+        if (devices.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("No hay dispositivos emparejados")
+                .setMessage("Empareja primero el vLinker en Ajustes → Bluetooth (el PIN suele ser 1234) y vuelve aquí.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val names = devices.map { "${it.name ?: "Sin nombre"}\n${it.address}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Elige el adaptador OBD2")
+            .setItems(names) { _, i ->
+                prefs.edit().putString("last_device", devices[i].address).apply()
+                connectTo(devices[i])
+            }
+            .show()
+    }
+
+    private fun connectTo(device: BluetoothDevice) {
+        pollJob?.cancel()
+        connection?.close()
+        setStatus("Conectando…")
+        connectButton.text = "Desconectar"
+
+        pollJob = lifecycleScope.launch(Dispatchers.IO) {
+            val conn = ObdConnection(device)
+            try {
+                conn.connect()
+                connection = conn
+                setStatus("Inicializando adaptador…")
+                val protocol = conn.initialize()
+                val baroKpa = readNumber(conn, "0133") { it.getOrNull(0)?.toDouble() } ?: 101.3
+                setStatus("Conectado · $protocol")
+                pollLoop(conn, baroKpa)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isActive) setStatus("Error: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                connection = null
+                conn.close()
+                runOnUiThread { connectButton.text = "Conectar" }
+            }
+        }
+    }
+
+    private fun disconnect() {
+        pollJob?.cancel()
+        connection?.close()
+        setStatus("Desconectado")
+    }
+
+    private fun readNumber(conn: ObdConnection, command: String, calc: (IntArray) -> Double?): Double? =
+        try {
+            conn.query(STD_HEADER, command)?.let(calc)
+        } catch (e: ObdTimeoutException) {
+            null
+        }
+
+    private suspend fun pollLoop(conn: ObdConnection, baroKpa: Double) {
+        while (currentCoroutineContext().isActive) {
+            if (consoleOpen) {
+                delay(200)
+                continue
+            }
+
+            for (p in StandardPids.ALL) {
+                show(p.key, fmt(readNumber(conn, p.command, p.calc), p.decimals))
+            }
+
+            // Presión del turbo = presión absoluta del colector (MAP) - presión atmosférica
+            val mapKpa = readNumber(conn, "010B") { it.getOrNull(0)?.toDouble() }
+            show(KEY_BOOST, fmt(mapKpa?.let { (it - baroKpa) / 100.0 }, 2))
+
+            show(KEY_VOLT, fmt(conn.readVoltage(), 1))
+
+            for (c in customPids) {
+                val text = try {
+                    val bytes = conn.query(c.header, c.command)
+                    if (bytes == null) "N/D" else fmtAuto(Formula(c.formula).eval(bytes))
+                } catch (e: ObdTimeoutException) {
+                    "T/O"
+                } catch (e: IllegalArgumentException) {
+                    "ERR"
+                }
+                show(c.key, text)
+            }
+
+            delay(100)
+        }
+    }
+
+    // ---------------------------------------------------------------- PIDs personalizados
+
+    private fun showAddPidDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+
+        fun field(hintText: String, initial: String = "", caps: Boolean = false): EditText =
+            EditText(this).apply {
+                hint = hintText
+                setText(initial)
+                isSingleLine = true
+                inputType = if (caps) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                else InputType.TYPE_CLASS_TEXT
+                box.addView(this)
+            }
+
+        val name = field("Nombre (ej. Hollín FAP)")
+        val header = field("Cabecera ECU (ej. 7E0)", "7E0", caps = true)
+        val command = field("Comando (ej. 22XXXX)", "22", caps = true)
+        val formula = field("Fórmula con A, B, C… (ej. (A*256+B)/100)", caps = true)
+        val unit = field("Unidad (ej. g, %, km)")
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Nuevo PID personalizado")
+            .setView(box)
+            .setPositiveButton("Guardar", null)
+            .setNegativeButton("Cancelar", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val pid = CustomPid(
+                    name = name.text.toString().trim(),
+                    header = header.text.toString().trim().uppercase(),
+                    command = command.text.toString().replace(" ", "").uppercase(),
+                    formula = formula.text.toString().trim().uppercase(),
+                    unit = unit.text.toString().trim()
+                )
+                val error = pid.validate()
+                if (error != null) {
+                    toast(error)
+                } else {
+                    customPids = customPids + pid
+                    CustomPidStore.save(this, customPids)
+                    buildGrid()
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmDelete(pid: CustomPid) {
+        AlertDialog.Builder(this)
+            .setTitle("¿Borrar «${pid.name}»?")
+            .setPositiveButton("Borrar") { _, _ ->
+                customPids = customPids - pid
+                CustomPidStore.save(this, customPids)
+                buildGrid()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- Consola
+
+    private fun showConsole() {
+        val log = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            text = "Las lecturas se pausan mientras la consola está abierta.\n\n"
+        }
+        val scroll = ScrollView(this).apply { addView(log) }
+        val input = EditText(this).apply {
+            hint = "ej. ATSH7E0, luego 22XXXX"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+        val sendButton = Button(this).apply { text = "Enviar" }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(sendButton)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), 0)
+            addView(row)
+            addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)))
+        }
+
+        sendButton.setOnClickListener {
+            val cmd = input.text.toString().trim().uppercase()
+            if (cmd.isEmpty()) return@setOnClickListener
+            val conn = connection
+            if (conn == null) {
+                toast("Conecta primero el adaptador")
+                return@setOnClickListener
+            }
+            log.append("> $cmd\n")
+            input.setText("")
+            lifecycleScope.launch(Dispatchers.IO) {
+                val response = try {
+                    conn.sendRaw(cmd)
+                } catch (e: IOException) {
+                    "Error: ${e.message}"
+                }
+                withContext(Dispatchers.Main) {
+                    log.append(response + "\n\n")
+                    scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+                }
+            }
+        }
+
+        consoleOpen = true
+        AlertDialog.Builder(this)
+            .setTitle("Consola OBD")
+            .setView(box)
+            .setNegativeButton("Cerrar", null)
+            .setOnDismissListener { consoleOpen = false }
+            .show()
+    }
+
+    companion object {
+        private const val KEY_BOOST = "boost"
+        private const val KEY_VOLT = "volt"
+        private const val STD_HEADER = "7DF"
+    }
+}
