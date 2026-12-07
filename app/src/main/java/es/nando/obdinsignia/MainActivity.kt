@@ -25,6 +25,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.GridLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -57,6 +58,7 @@ class MainActivity : AppCompatActivity() {
 
     private val tiles = LinkedHashMap<String, Tile>()
     private val values = HashMap<String, String>()
+    private val colors = HashMap<String, Int>()
 
     @Volatile private var customPids: List<CustomPid> = emptyList()
     @Volatile private var connection: ObdConnection? = null
@@ -135,8 +137,21 @@ class MainActivity : AppCompatActivity() {
         connectButton.setOnClickListener {
             if (pollJob?.isActive == true) disconnect() else requestConnect()
         }
-        findViewById<Button>(R.id.btnAddPid).setOnClickListener { showAddPidDialog() }
-        findViewById<Button>(R.id.btnConsole).setOnClickListener { showConsole() }
+        val moreButton = findViewById<Button>(R.id.btnMore)
+        moreButton.setOnClickListener {
+            PopupMenu(this, moreButton).apply {
+                menu.add(0, MENU_CONSOLE, 0, "Consola")
+                menu.add(0, MENU_ADD_PID, 1, "Añadir PID")
+                setOnMenuItemClickListener { item ->
+                    when (item.itemId) {
+                        MENU_CONSOLE -> showConsole()
+                        MENU_ADD_PID -> showAddPidDialog()
+                    }
+                    true
+                }
+                show()
+            }
+        }
         findViewById<Button>(R.id.btnDtc).setOnClickListener { showDtcDialog() }
         val credits = findViewById<TextView>(R.id.credits)
         credits.text = "nando_OBD2 v${BuildConfig.VERSION_NAME} · Creado por @nando_agar · Sígueme en TikTok"
@@ -212,6 +227,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun addTile(key: String, label: String, unit: String, custom: CustomPid?) {
         val tile = Tile(label, unit, values[key] ?: "--", custom != null)
+        tile.valueView.setTextColor(colors[key] ?: Color.WHITE)
         if (custom != null) {
             tile.root.setOnLongClickListener { confirmDelete(custom); true }
         }
@@ -257,9 +273,43 @@ class MainActivity : AppCompatActivity() {
         gravity = Gravity.CENTER
     }
 
-    private fun show(key: String, text: String) = runOnUiThread {
+    private fun show(key: String, text: String, color: Int = Color.WHITE) = runOnUiThread {
         values[key] = text
-        tiles[key]?.valueView?.text = text
+        colors[key] = color
+        tiles[key]?.valueView?.let {
+            it.text = text
+            it.setTextColor(color)
+        }
+    }
+
+    /** Colores de aviso de los datos estándar. */
+    private fun colorFor(key: String, v: Double?): Int {
+        if (v == null) return Color.WHITE
+        return when (key) {
+            // Refrigerante: frío < 70 °C, normal 70–99 °C, caliente ≥ 100 °C
+            "coolant" -> when {
+                v < 70 -> COLOR_BLUE
+                v >= 100 -> COLOR_RED
+                else -> Color.WHITE
+            }
+            // Batería: < 12 V muy baja, < 13 V baja, > 14,5 V sobrecarga
+            KEY_VOLT -> when {
+                v < 12.0 -> COLOR_RED
+                v < 13.0 -> COLOR_ORANGE
+                v > 14.5 -> COLOR_RED
+                else -> Color.WHITE
+            }
+            else -> Color.WHITE
+        }
+    }
+
+    /** Colores de aviso de los PIDs personalizados. */
+    private fun colorForCustom(pid: CustomPid, v: Double?): Int {
+        if (v == null) return Color.WHITE
+        return when (pid.command) {
+            "223275" -> if (v >= 80) COLOR_RED else Color.WHITE   // Saturación FAP
+            else -> Color.WHITE
+        }
     }
 
     private fun setStatus(text: String) = runOnUiThread { statusView.text = text }
@@ -409,9 +459,11 @@ class MainActivity : AppCompatActivity() {
 
             // Datos principales
             for (p in StandardPids.ALL.filter { it.primary }) {
-                show(p.key, fmt(readNumber(conn, p.command, p.calc), p.decimals))
+                val v = readNumber(conn, p.command, p.calc)
+                show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
             }
-            show(KEY_VOLT, fmt(conn.readVoltage(), 1))
+            val volts = conn.readVoltage()
+            show(KEY_VOLT, fmt(volts, 1), colorFor(KEY_VOLT, volts))
 
             // "Ver más": solo se piden si están a la vista, así el resto se refresca antes
             if (showMore) {
@@ -424,15 +476,21 @@ class MainActivity : AppCompatActivity() {
             }
 
             for (c in customPids) {
+                var value: Double? = null
                 val text = try {
                     val bytes = conn.query(c.header, c.command)
-                    if (bytes == null) "N/D" else fmtAuto(Formula(c.formula).eval(bytes))
+                    if (bytes == null) {
+                        "N/D"
+                    } else {
+                        value = Formula(c.formula).eval(bytes)
+                        fmtAuto(value)
+                    }
                 } catch (e: ObdTimeoutException) {
                     "T/O"
                 } catch (e: IllegalArgumentException) {
                     "ERR"
                 }
-                show(c.key, text)
+                show(c.key, text, colorForCustom(c, value))
             }
 
             delay(100)
@@ -766,5 +824,12 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_BOOST = "boost"
         private const val KEY_VOLT = "volt"
         private const val STD_HEADER = "7DF"
+
+        private const val COLOR_RED = 0xFFFF3B30.toInt()
+        private const val COLOR_ORANGE = 0xFFFF9800.toInt()
+        private const val COLOR_BLUE = 0xFF4FC3F7.toInt()
+
+        private const val MENU_CONSOLE = 1
+        private const val MENU_ADD_PID = 2
     }
 }

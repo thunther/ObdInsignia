@@ -30,16 +30,10 @@
             android:text="Averías" />
 
         <Button
-            android:id="@+id/btnConsole"
+            android:id="@+id/btnMore"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Consola" />
-
-        <Button
-            android:id="@+id/btnAddPid"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="+ PID" />
+            android:text="Más ⋮" />
 
         <Button
             android:id="@+id/btnConnect"
