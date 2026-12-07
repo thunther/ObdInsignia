@@ -5,7 +5,10 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -55,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var customPids: List<CustomPid> = emptyList()
     @Volatile private var connection: ObdConnection? = null
     @Volatile private var consoleOpen = false
+    @Volatile private var dtcOpen = false
     private var pollJob: Job? = null
 
     private val prefs by lazy { getSharedPreferences("obd", MODE_PRIVATE) }
@@ -89,6 +93,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnAddPid).setOnClickListener { showAddPidDialog() }
         findViewById<Button>(R.id.btnConsole).setOnClickListener { showConsole() }
+        findViewById<Button>(R.id.btnDtc).setOnClickListener { showDtcDialog() }
 
         customPids = CustomPidStore.load(this)
         buildGrid()
@@ -285,7 +290,7 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun pollLoop(conn: ObdConnection, baroKpa: Double) {
         while (currentCoroutineContext().isActive) {
-            if (consoleOpen) {
+            if (consoleOpen || dtcOpen) {
                 delay(200)
                 continue
             }
@@ -377,6 +382,127 @@ class MainActivity : AppCompatActivity() {
                 customPids = customPids - pid
                 CustomPidStore.save(this, customPids)
                 buildGrid()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- Códigos de avería
+
+    private fun showDtcDialog() {
+        val conn = connection
+        if (conn == null) {
+            toast("Conecta primero el adaptador")
+            return
+        }
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(makeText("Leyendo…", 16f, Color.WHITE))
+        }
+        val scroll = ScrollView(this).apply { addView(list) }
+
+        dtcOpen = true
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Códigos de avería (motor)")
+            .setView(scroll)
+            .setPositiveButton("Leer de nuevo", null)
+            .setNeutralButton("Borrar códigos", null)
+            .setNegativeButton("Cerrar", null)
+            .setOnDismissListener { dtcOpen = false }
+            .create()
+
+        fun refresh() {
+            list.removeAllViews()
+            list.addView(makeText("Leyendo…", 16f, Color.WHITE))
+            lifecycleScope.launch(Dispatchers.IO) {
+                val result = readDtcs(conn)
+                withContext(Dispatchers.Main) { renderDtcs(list, result) }
+            }
+        }
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { refresh() }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { confirmClearDtcs(conn) { refresh() } }
+            refresh()
+        }
+        dialog.show()
+    }
+
+    private fun readDtcs(conn: ObdConnection): DtcResult = try {
+        DtcResult(
+            stored = Dtc.parse(conn.query(STD_HEADER, "03", 5000)),
+            pending = Dtc.parse(conn.query(STD_HEADER, "07", 5000)),
+            error = null
+        )
+    } catch (e: IOException) {
+        DtcResult(null, null, e.message ?: "Error de comunicación")
+    }
+
+    private fun renderDtcs(box: LinearLayout, r: DtcResult) {
+        box.removeAllViews()
+        if (r.error != null) {
+            box.addView(makeText("Error: ${r.error}", 16f, 0xFFFF5252.toInt()))
+            return
+        }
+        addDtcSection(box, "Confirmados", r.stored)
+        addDtcSection(box, "Pendientes", r.pending)
+        if (!r.stored.isNullOrEmpty() || !r.pending.isNullOrEmpty()) {
+            box.addView(makeText("Toca un código para buscarlo en internet.", 13f, 0xFFAAAAAA.toInt()).apply {
+                setPadding(0, dp(16), 0, 0)
+            })
+        }
+    }
+
+    private fun addDtcSection(box: LinearLayout, title: String, codes: List<String>?) {
+        box.addView(makeText(title, 18f, 0xFFFF9800.toInt()).apply {
+            gravity = Gravity.START
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        when {
+            codes == null -> box.addView(makeText("La centralita no responde", 15f, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.START })
+            codes.isEmpty() -> box.addView(makeText("Ninguno ✓", 16f, 0xFF66BB6A.toInt()).apply { gravity = Gravity.START })
+            else -> for (code in codes) {
+                box.addView(makeText(code, 24f, Color.WHITE).apply {
+                    gravity = Gravity.START
+                    typeface = Typeface.MONOSPACE
+                    setPadding(0, dp(6), 0, dp(6))
+                    setOnClickListener { searchCode(code) }
+                })
+            }
+        }
+    }
+
+    private fun searchCode(code: String) {
+        val url = "https://www.google.com/search?q=" + Uri.encode("Opel Insignia 2.0 CDTI $code")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: ActivityNotFoundException) {
+            toast("No hay navegador instalado")
+        }
+    }
+
+    private fun confirmClearDtcs(conn: ObdConnection, onDone: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("¿Borrar los códigos de avería?")
+            .setMessage(
+                "Hazlo con el contacto puesto y el motor parado.\n\n" +
+                    "Se borran también los datos congelados y los monitores de preparación " +
+                    "(tardan unos días de conducción en volver a estar listos, tenlo en cuenta antes de la ITV).\n\n" +
+                    "Si la avería sigue, el código volverá a aparecer."
+            )
+            .setPositiveButton("Borrar") { _, _ ->
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val ok = try {
+                        conn.query(STD_HEADER, "04", 5000) != null
+                    } catch (e: IOException) {
+                        false
+                    }
+                    withContext(Dispatchers.Main) {
+                        toast(if (ok) "Códigos borrados" else "La centralita no confirmó el borrado")
+                        onDone()
+                    }
+                }
             }
             .setNegativeButton("Cancelar", null)
             .show()

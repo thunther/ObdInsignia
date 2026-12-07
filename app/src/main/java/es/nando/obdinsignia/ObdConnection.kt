@@ -59,9 +59,9 @@ class ObdConnection(private val device: BluetoothDevice) {
 
     /** Envía un comando OBD a la cabecera indicada y devuelve los bytes de datos (A, B, C…). */
     @Synchronized
-    fun query(header: String, command: String): IntArray? {
+    fun query(header: String, command: String, timeoutMs: Long = 2000): IntArray? {
         setHeader(header)
-        val raw = send(command)
+        val raw = send(command, timeoutMs)
         return ObdParser.dataBytes(raw, command)
     }
 
