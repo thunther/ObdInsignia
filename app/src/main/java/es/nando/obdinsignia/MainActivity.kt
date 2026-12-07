@@ -111,6 +111,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnAddPid).setOnClickListener { showAddPidDialog() }
         findViewById<Button>(R.id.btnConsole).setOnClickListener { showConsole() }
         findViewById<Button>(R.id.btnDtc).setOnClickListener { showDtcDialog() }
+        findViewById<TextView>(R.id.credits).setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/@nando_agar")))
+            } catch (e: ActivityNotFoundException) {
+                toast("No hay navegador instalado")
+            }
+        }
 
         statusView.text = "Desconectado · v${BuildConfig.VERSION_NAME}"
         customPids = CustomPidStore.load(this)

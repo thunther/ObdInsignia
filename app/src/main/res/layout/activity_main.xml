@@ -60,4 +60,15 @@
             android:layout_height="wrap_content"
             android:columnCount="2" />
     </ScrollView>
+
+    <TextView
+        android:id="@+id/credits"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:paddingTop="6dp"
+        android:paddingBottom="2dp"
+        android:text="Creado por @nando_agar · Sígueme en TikTok"
+        android:textColor="#FF9800"
+        android:textSize="13sp" />
 </LinearLayout>
