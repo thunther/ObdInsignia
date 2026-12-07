@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// En GitHub Actions el número de compilación es la versión; en el PC vale 1
+val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+// "usuario/repositorio" de GitHub (solo existe en GitHub Actions)
+val githubRepo = System.getenv("GITHUB_REPOSITORY") ?: ""
+
 android {
     namespace = "es.nando.obdinsignia"
     compileSdk = 35
@@ -11,8 +16,23 @@ android {
         applicationId = "es.nando.obdinsignia"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = buildNumber
+        versionName = "1.0.$buildNumber"
+        buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    // Firma fija: la misma en el PC y en GitHub, para poder actualizar sin desinstalar
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("nando.keystore")
+            storePassword = "nandoobd2"
+            keyAlias = "nando"
+            keyPassword = "nandoobd2"
+        }
     }
 
     buildTypes {

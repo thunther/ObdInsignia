@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -31,6 +32,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -42,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import java.util.Locale
 import kotlin.math.abs
@@ -62,6 +65,20 @@ class MainActivity : AppCompatActivity() {
     private var pollJob: Job? = null
 
     private val prefs by lazy { getSharedPreferences("obd", MODE_PRIVATE) }
+
+    private var pendingApk: File? = null
+
+    // Vuelta desde "Instalar apps desconocidas"
+    private val unknownSourcesLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val apk = pendingApk ?: return@registerForActivityResult
+            pendingApk = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                toast("Sin ese permiso no se puede instalar la actualización")
+            } else {
+                installApk(apk)
+            }
+        }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -95,9 +112,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnConsole).setOnClickListener { showConsole() }
         findViewById<Button>(R.id.btnDtc).setOnClickListener { showDtcDialog() }
 
+        statusView.text = "Desconectado · v${BuildConfig.VERSION_NAME}"
         customPids = CustomPidStore.load(this)
         buildGrid()
         autoConnect()
+        checkForUpdates()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -506,6 +525,83 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    // ---------------------------------------------------------------- Actualizaciones
+
+    private fun checkForUpdates() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val info = try {
+                Updater.check()
+            } catch (e: Exception) {
+                null // sin internet o GitHub no responde: se ignora
+            }
+            if (info != null) withContext(Dispatchers.Main) { askToUpdate(info) }
+        }
+    }
+
+    private fun askToUpdate(info: UpdateInfo) {
+        if (isFinishing || isDestroyed) return
+        val notes = if (info.notes.isBlank()) "" else "\n\nNovedades:\n${info.notes.trim()}"
+        AlertDialog.Builder(this)
+            .setTitle("Nueva versión disponible")
+            .setMessage("Tienes la v${BuildConfig.VERSION_NAME} y hay una nueva: ${info.tag}.$notes\n\n¿Quieres descargarla e instalarla ahora?")
+            .setPositiveButton("Actualizar") { _, _ -> downloadUpdate(info) }
+            .setNegativeButton("Ahora no", null)
+            .show()
+    }
+
+    private fun downloadUpdate(info: UpdateInfo) {
+        val progress = makeText("Descargando… 0 %", 16f, Color.WHITE).apply {
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Actualizando nando_OBD2")
+            .setView(progress)
+            .setCancelable(false)
+            .show()
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val file = File(cacheDir, "updates/nando_OBD2.apk")
+            file.parentFile?.mkdirs()
+            val ok = try {
+                Updater.download(info.apkUrl, file) { p -> runOnUiThread { progress.text = "Descargando… $p %" } }
+                true
+            } catch (e: Exception) {
+                false
+            }
+            withContext(Dispatchers.Main) {
+                dialog.dismiss()
+                if (ok) installApk(file) else toast("No se pudo descargar la actualización")
+            }
+        }
+    }
+
+    private fun installApk(file: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingApk = file
+            AlertDialog.Builder(this)
+                .setTitle("Permiso necesario")
+                .setMessage("Para instalar la actualización, activa «Permitir de esta fuente» para nando_OBD2 en la siguiente pantalla y vuelve atrás.")
+                .setPositiveButton("Abrir ajustes") { _, _ ->
+                    unknownSourcesLauncher.launch(
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                    )
+                }
+                .setNegativeButton("Cancelar") { _, _ -> pendingApk = null }
+                .show()
+            return
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            toast("No se pudo abrir el instalador")
+        }
     }
 
     // ---------------------------------------------------------------- Consola
