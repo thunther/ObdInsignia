@@ -111,7 +111,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnAddPid).setOnClickListener { showAddPidDialog() }
         findViewById<Button>(R.id.btnConsole).setOnClickListener { showConsole() }
         findViewById<Button>(R.id.btnDtc).setOnClickListener { showDtcDialog() }
-        findViewById<TextView>(R.id.credits).setOnClickListener {
+        val credits = findViewById<TextView>(R.id.credits)
+        credits.text = "nando_OBD2 v${BuildConfig.VERSION_NAME} · Creado por @nando_agar · Sígueme en TikTok"
+        credits.setOnClickListener {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/@nando_agar")))
             } catch (e: ActivityNotFoundException) {
