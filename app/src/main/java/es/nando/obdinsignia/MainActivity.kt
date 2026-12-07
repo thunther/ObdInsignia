@@ -80,11 +80,38 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    // Qué hacer cuando el Bluetooth esté listo (permiso concedido y encendido)
+    private var afterBluetoothReady: (() -> Unit)? = null
+
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-            if (result.values.all { it }) showDevicePicker()
-            else toast("Sin permiso de Bluetooth no se puede conectar")
+            val next = afterBluetoothReady
+            afterBluetoothReady = null
+            if (result.values.all { it }) {
+                if (next != null) ensureBluetooth(next)
+            } else {
+                toast("Sin permiso de Bluetooth no se puede conectar")
+            }
         }
+
+    // Vuelta del aviso del sistema "¿Activar Bluetooth?"
+    private val enableBluetoothLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val next = afterBluetoothReady
+            afterBluetoothReady = null
+            if (result.resultCode == RESULT_OK && next != null) {
+                setStatus("Activando Bluetooth…")
+                // Damos un momento a que el Bluetooth termine de encenderse
+                lifecycleScope.launch {
+                    delay(2000)
+                    next()
+                }
+            } else {
+                setStatus("Bluetooth apagado · v${BuildConfig.VERSION_NAME}")
+            }
+        }
+
+    @Volatile private var showMore = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,8 +150,9 @@ class MainActivity : AppCompatActivity() {
 
         statusView.text = "Desconectado · v${BuildConfig.VERSION_NAME}"
         customPids = CustomPidStore.load(this)
+        showMore = prefs.getBoolean("show_more", false)
         buildGrid()
-        autoConnect()
+        ensureBluetooth { autoConnect() }
         checkForUpdates()
     }
 
@@ -147,10 +175,39 @@ class MainActivity : AppCompatActivity() {
         grid.columnCount =
             if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
 
-        for (p in StandardPids.ALL) addTile(p.key, p.label, p.unit, null)
-        addTile(KEY_BOOST, "Turbo", "bar", null)
-        addTile(KEY_VOLT, "Batería", "V", null)
+        // Principal: datos del FAP (y demás PIDs personalizados), refrigerante y batería
         for (c in customPids) addTile(c.key, c.name, c.unit, c)
+        for (p in StandardPids.ALL.filter { it.primary }) addTile(p.key, p.label, p.unit, null)
+        addTile(KEY_VOLT, "Batería", "V", null)
+
+        addShowMoreButton()
+
+        // "Ver más": RPM, carga, aire de admisión y turbo
+        if (showMore) {
+            for (p in StandardPids.ALL.filter { !it.primary }) addTile(p.key, p.label, p.unit, null)
+            addTile(KEY_BOOST, "Turbo", "bar", null)
+        }
+    }
+
+    private fun addShowMoreButton() {
+        val button = Button(this).apply {
+            text = if (showMore) "Ver menos ▲" else "Ver más ▼"
+            setOnClickListener {
+                showMore = !showMore
+                prefs.edit().putBoolean("show_more", showMore).apply()
+                buildGrid()
+            }
+        }
+        val lp = GridLayout.LayoutParams(
+            GridLayout.spec(GridLayout.UNDEFINED),
+            GridLayout.spec(GridLayout.UNDEFINED, grid.columnCount, 1f)
+        ).apply {
+            width = 0
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+            val m = dp(6)
+            setMargins(m, m, m, m)
+        }
+        grid.addView(button, lp)
     }
 
     private fun addTile(key: String, label: String, unit: String, custom: CustomPid?) {
@@ -230,20 +287,47 @@ class MainActivity : AppCompatActivity() {
     private fun bluetoothAdapter(): BluetoothAdapter? =
         (getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
-    private fun requestConnect() {
-        if (hasPermissions()) showDevicePicker() else permissionLauncher.launch(neededPermissions())
+    private fun requestConnect() = ensureBluetooth { showDevicePicker() }
+
+    /** Pide el permiso y, si el Bluetooth está apagado, pide activarlo. Después ejecuta [then]. */
+    @SuppressLint("MissingPermission")
+    private fun ensureBluetooth(then: () -> Unit) {
+        if (!hasPermissions()) {
+            afterBluetoothReady = then
+            permissionLauncher.launch(neededPermissions())
+            return
+        }
+        val adapter = bluetoothAdapter()
+        if (adapter == null) {
+            toast("Este dispositivo no tiene Bluetooth")
+            return
+        }
+        if (!adapter.isEnabled) {
+            afterBluetoothReady = then
+            try {
+                enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            } catch (e: Exception) {
+                afterBluetoothReady = null
+                toast("Activa el Bluetooth desde los ajustes")
+            }
+            return
+        }
+        then()
     }
 
+    /** Se conecta al último adaptador usado; si no hay ninguno guardado, muestra la lista. */
     @SuppressLint("MissingPermission")
     private fun autoConnect() {
-        val address = prefs.getString("last_device", null) ?: return
-        if (!hasPermissions()) return
+        val address = prefs.getString("last_device", null)
+        if (address == null) {
+            showDevicePicker()
+            return
+        }
         val adapter = bluetoothAdapter() ?: return
-        if (!adapter.isEnabled) return
         try {
             connectTo(adapter.getRemoteDevice(address))
         } catch (e: IllegalArgumentException) {
-            // dirección guardada no válida
+            showDevicePicker()
         }
     }
 
@@ -323,15 +407,21 @@ class MainActivity : AppCompatActivity() {
                 continue
             }
 
-            for (p in StandardPids.ALL) {
+            // Datos principales
+            for (p in StandardPids.ALL.filter { it.primary }) {
                 show(p.key, fmt(readNumber(conn, p.command, p.calc), p.decimals))
             }
-
-            // Presión del turbo = presión absoluta del colector (MAP) - presión atmosférica
-            val mapKpa = readNumber(conn, "010B") { it.getOrNull(0)?.toDouble() }
-            show(KEY_BOOST, fmt(mapKpa?.let { (it - baroKpa) / 100.0 }, 2))
-
             show(KEY_VOLT, fmt(conn.readVoltage(), 1))
+
+            // "Ver más": solo se piden si están a la vista, así el resto se refresca antes
+            if (showMore) {
+                for (p in StandardPids.ALL.filter { !it.primary }) {
+                    show(p.key, fmt(readNumber(conn, p.command, p.calc), p.decimals))
+                }
+                // Presión del turbo = presión absoluta del colector (MAP) - presión atmosférica
+                val mapKpa = readNumber(conn, "010B") { it.getOrNull(0)?.toDouble() }
+                show(KEY_BOOST, fmt(mapKpa?.let { (it - baroKpa) / 100.0 }, 2))
+            }
 
             for (c in customPids) {
                 val text = try {

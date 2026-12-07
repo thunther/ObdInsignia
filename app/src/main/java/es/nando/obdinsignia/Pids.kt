@@ -12,15 +12,17 @@ class StandardPid(
     val unit: String,
     val command: String,
     val decimals: Int,
+    /** true = se ve siempre; false = solo en "Ver más" */
+    val primary: Boolean,
     val calc: (IntArray) -> Double?
 )
 
 object StandardPids {
     val ALL = listOf(
-        StandardPid("coolant", "Refrigerante", "°C", "0105", 0) { b -> b.getOrNull(0)?.let { it - 40.0 } },
-        StandardPid("rpm", "RPM", "rpm", "010C", 0) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 4.0 else null },
-        StandardPid("load", "Carga motor", "%", "0104", 0) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
-        StandardPid("intake", "Aire admisión", "°C", "010F", 0) { b -> b.getOrNull(0)?.let { it - 40.0 } }
+        StandardPid("coolant", "Refrigerante", "°C", "0105", 0, true) { b -> b.getOrNull(0)?.let { it - 40.0 } },
+        StandardPid("rpm", "RPM", "rpm", "010C", 0, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 4.0 else null },
+        StandardPid("load", "Carga motor", "%", "0104", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
+        StandardPid("intake", "Aire admisión", "°C", "010F", 0, false) { b -> b.getOrNull(0)?.let { it - 40.0 } }
     )
 }
 
