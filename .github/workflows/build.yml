@@ -31,3 +31,4 @@ jobs:
           name: nando_OBD2 v1.0.${{ github.run_number }}
           files: nando_OBD2.apk
           make_latest: true
+          body: ${{ github.event.head_commit.message }}
