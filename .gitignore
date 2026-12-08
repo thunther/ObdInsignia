@@ -4,3 +4,7 @@ build/
 local.properties
 .idea/
 *.iml
+*.apk
+informe*.zip
+hs_err_pid*.log
+replay_pid*.log

@@ -75,6 +75,19 @@
             android:textStyle="bold" />
     </LinearLayout>
 
+    <!-- Aviso de regeneración / FAP lleno -->
+    <TextView
+        android:id="@+id/regenBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center"
+        android:padding="8dp"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"

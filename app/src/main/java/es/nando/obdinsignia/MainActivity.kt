@@ -1,6 +1,8 @@
 package es.nando.obdinsignia
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -34,6 +36,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -74,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var consoleOpen = false
     @Volatile private var dtcOpen = false
     @Volatile private var scannerOpen = false
+    @Volatile private var modulesOpen = false
 
     // Escáner de PIDs (se guarda mientras la app esté abierta)
     private var scanOff: Map<Int, IntArray> = emptyMap()
@@ -82,6 +86,33 @@ class MainActivity : AppCompatActivity() {
 
     // Fuente en tiempo real del testigo de presión (si se ha elegido en el escáner)
     @Volatile private var oilPressureSource: LampSource? = null
+    /** true cuando el sensor de presión GM (222345) responde: manda sobre los códigos de avería */
+    @Volatile private var oilSensorOk = false
+
+    /** Tipo de sensor de presión de aceite del motor (cada modelo es distinto) */
+    private enum class OilSensorType { AUTO, PRESSURE, SWITCH }
+    @Volatile private var oilSensorType = OilSensorType.AUTO
+
+    // Regeneraciones del FAP
+    private val regen = RegenMonitor()
+    @Volatile private var lastRegenEvent: Pair<RegenMonitor.Event, Long>? = null
+    private lateinit var regenBanner: TextView
+    private var notificationId = 100
+
+    // Elegir un archivo CSV de PIDs
+    private val openCsvLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val text = try {
+                contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            } catch (e: Exception) {
+                null
+            }
+            if (text == null) toast("No se pudo leer el archivo") else importPidsText(text)
+        }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val lampStates = HashMap<TextView, Lamp>()
     private var pollJob: Job? = null
 
@@ -157,9 +188,16 @@ class MainActivity : AppCompatActivity() {
         grid = findViewById(R.id.grid)
         statusView = findViewById(R.id.status)
         lampOilPressure = findViewById(R.id.lampOilPressure)
+        oilSensorType = try {
+            OilSensorType.valueOf(prefs.getString("oil_sensor_type", OilSensorType.AUTO.name)!!)
+        } catch (e: IllegalArgumentException) {
+            OilSensorType.AUTO
+        }
+        lampOilPressure.setOnClickListener { showVehicleSettings() }
         lampOilLevel = findViewById(R.id.lampOilLevel)
         resetOilLamps()
         oilPressureSource = LampSource.load(prefs, "oil_pressure")
+        regenBanner = findViewById(R.id.regenBanner)
         connectButton = findViewById(R.id.btnConnect)
 
         connectButton.setOnClickListener {
@@ -171,11 +209,17 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_CONSOLE, 0, "Consola")
                 menu.add(0, MENU_ADD_PID, 1, "Añadir PID")
                 menu.add(0, MENU_SCANNER, 2, "Escáner de PIDs")
+                menu.add(0, MENU_VEHICLE, 3, "Ajustes del vehículo")
+                menu.add(0, MENU_MODULES, 4, "Módulos: ABS, airbag… (beta)")
+                menu.add(0, MENU_IMPORT, 5, "Importar / exportar PIDs")
                 setOnMenuItemClickListener { item ->
                     when (item.itemId) {
                         MENU_CONSOLE -> showConsole()
                         MENU_ADD_PID -> showAddPidDialog()
                         MENU_SCANNER -> showScanner()
+                        MENU_VEHICLE -> showVehicleSettings()
+                        MENU_MODULES -> showModules()
+                        MENU_IMPORT -> showImportExport()
                     }
                     true
                 }
@@ -221,7 +265,7 @@ class MainActivity : AppCompatActivity() {
             if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
 
         // Principal: datos del FAP (y demás PIDs personalizados), refrigerante y batería
-        for (c in customPids.filter { it.primary }) addTile(c.key, c.name, c.unit, c)
+        for (c in customPids.filter { it.primary && !hiddenByVehicle(it) }) addTile(c.key, c.name, c.unit, c)
         for (p in StandardPids.ALL.filter { it.primary }) addTile(p.key, p.label, p.unit, null)
         addTile(KEY_VOLT, "Batería", "V", null)
 
@@ -230,7 +274,7 @@ class MainActivity : AppCompatActivity() {
         // "Ver más": km medios entre regeneraciones, regeneraciones interrumpidas,
         // RPM, carga, aire de admisión y turbo
         if (showMore) {
-            for (c in customPids.filter { !it.primary }) addTile(c.key, c.name, c.unit, c)
+            for (c in customPids.filter { !it.primary && !hiddenByVehicle(it) }) addTile(c.key, c.name, c.unit, c)
             for (p in StandardPids.ALL.filter { !it.primary }) addTile(p.key, p.label, p.unit, null)
             addTile(KEY_BOOST, "Turbo", "bar", null)
         }
@@ -339,7 +383,19 @@ class MainActivity : AppCompatActivity() {
     private fun colorForCustom(pid: CustomPid, v: Double?): Int {
         if (v == null) return Color.WHITE
         return when (pid.command) {
-            "223275" -> if (v >= 80) COLOR_RED else Color.WHITE   // Saturación FAP
+            "223275", "2218E4", "22508D" -> if (v >= 80) COLOR_RED else Color.WHITE   // Saturación / hollín FAP
+            OIL_PRESSURE_CMD -> if (v < OIL_LOW_BAR) COLOR_RED else Color.WHITE        // Presión de aceite
+            "22005C" -> when {                                                          // Temperatura de aceite
+                v >= 130 -> COLOR_RED
+                v < 60 -> COLOR_BLUE
+                else -> Color.WHITE
+            }
+            "224DC0", "22119F" -> when {                                                // Vida del aceite
+                v <= 5 -> COLOR_RED
+                v <= 15 -> COLOR_ORANGE
+                else -> Color.WHITE
+            }
+            "2218DE", "223279" -> if (v >= RegenMonitor.REGEN_TEMP_C) COLOR_ORANGE else Color.WHITE  // FAP regenerando
             else -> Color.WHITE
         }
     }
@@ -456,6 +512,7 @@ class MainActivity : AppCompatActivity() {
                 val protocol = conn.initialize()
                 val baroKpa = readNumber(conn, "0133") { it.getOrNull(0)?.toDouble() } ?: 101.3
                 setStatus("Conectado · $protocol")
+                runOnUiThread { askNotificationPermissionOnce() }
                 pollLoop(conn, baroKpa)
             } catch (e: CancellationException) {
                 throw e
@@ -466,6 +523,9 @@ class MainActivity : AppCompatActivity() {
                 conn.close()
                 runOnUiThread { connectButton.text = "Conectar" }
                 resetOilLamps()
+                oilSensorOk = false
+                regen.onDisconnect()?.let { onRegenEvent(it) }
+                updateBanner(false, null)
             }
         }
     }
@@ -486,7 +546,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun pollLoop(conn: ObdConnection, baroKpa: Double) {
         var lastOilCheck = 0L
         while (currentCoroutineContext().isActive) {
-            if (consoleOpen || dtcOpen || scannerOpen) {
+            if (consoleOpen || dtcOpen || scannerOpen || modulesOpen) {
                 delay(200)
                 continue
             }
@@ -497,7 +557,7 @@ class MainActivity : AppCompatActivity() {
                 lastOilCheck = System.currentTimeMillis()
             }
             // Presión de aceite en tiempo real, si se ha configurado con el escáner
-            oilPressureSource?.let { src ->
+            oilPressureSource?.takeIf { oilSensorType != OilSensorType.PRESSURE }?.let { src ->
                 val bytes = try { conn.query("7E0", src.command) } catch (e: ObdTimeoutException) { null }
                 val alert = bytes?.let { src.isAlert(it) }
                 if (alert != null) setLamp(lampOilPressure, "PRESIÓN ACEITE", if (alert) Lamp.ALERT else Lamp.OK)
@@ -521,8 +581,11 @@ class MainActivity : AppCompatActivity() {
                 show(KEY_BOOST, fmt(mapKpa?.let { (it - baroKpa) / 100.0 }, 2))
             }
 
+            val readings = HashMap<String, Double>()
             for (c in customPids) {
-                if (!c.primary && !showMore) continue
+                // Los de "Ver más" no se piden si están ocultos, salvo los que vigilan el FAP
+                if (!c.primary && !showMore && c.command !in RegenMonitor.WATCHED) continue
+                if (hiddenByVehicle(c)) continue
                 var value: Double? = null
                 val text = try {
                     val bytes = conn.query(c.header, c.command)
@@ -538,7 +601,28 @@ class MainActivity : AppCompatActivity() {
                     "ERR"
                 }
                 show(c.key, text, colorForCustom(c, value))
+                value?.let { readings[c.command] = it }
             }
+
+            // Testigo de presión con el sensor GM, si responde (y no se eligió otro en el escáner)
+            val oilBar = readings[OIL_PRESSURE_CMD]
+            val useBarSensor = when (oilSensorType) {
+                OilSensorType.PRESSURE -> true
+                OilSensorType.SWITCH -> false
+                OilSensorType.AUTO -> oilPressureSource == null
+            }
+            if (useBarSensor && oilBar != null) {
+                oilSensorOk = true
+                setLamp(lampOilPressure, "PRESIÓN ACEITE", if (oilBar < OIL_LOW_BAR) Lamp.ALERT else Lamp.OK)
+            }
+
+            // Regeneraciones del FAP
+            regen.update(readings)?.let { onRegenEvent(it) }
+            if (regen.active) {
+                regen.onRpm(readNumber(conn, "010C") { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 4.0 else null })
+                    ?.let { onRegenEvent(it) }
+            }
+            updateBanner(regen.active, RegenMonitor.soot(readings))
 
             delay(100)
         }
@@ -610,6 +694,358 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    // ---------------------------------------------------------------- Regeneraciones del FAP
+
+    private fun onRegenEvent(event: RegenMonitor.Event) {
+        lastRegenEvent = event to System.currentTimeMillis()
+        val (title, text) = when (event) {
+            RegenMonitor.Event.STARTED ->
+                "Regeneración del FAP iniciada" to "Sigue conduciendo a ritmo constante y no apagues el motor hasta que termine."
+            RegenMonitor.Event.FINISHED ->
+                "Regeneración del FAP terminada" to "El filtro se ha limpiado correctamente."
+            RegenMonitor.Event.INTERRUPTED ->
+                "Regeneración del FAP interrumpida" to "Se cortó antes de terminar. En el próximo viaje intenta conducir 15–20 minutos seguidos."
+        }
+        if (event != RegenMonitor.Event.STARTED) {
+            val key = if (event == RegenMonitor.Event.FINISHED) "regen_finished" else "regen_interrupted"
+            prefs.edit()
+                .putInt(key, prefs.getInt(key, 0) + 1)
+                .putLong("regen_last_time", System.currentTimeMillis())
+                .putString("regen_last_result", event.name)
+                .apply()
+        }
+        runOnUiThread { toast(title) }
+        notifyUser(title, text)
+    }
+
+    /** Franja de aviso encima de las casillas. */
+    private fun updateBanner(active: Boolean, soot: Double?) = runOnUiThread {
+        val recent = lastRegenEvent?.takeIf { System.currentTimeMillis() - it.second < 60_000 }
+        val message: String?
+        val bannerColor: Int
+        when {
+            active -> {
+                message = "🔥 Regenerando el FAP · sigue conduciendo y no apagues el motor"
+                bannerColor = COLOR_ORANGE
+            }
+            recent?.first == RegenMonitor.Event.FINISHED -> {
+                message = "✔ Regeneración del FAP terminada"
+                bannerColor = 0xFF2E7D32.toInt()
+            }
+            recent?.first == RegenMonitor.Event.INTERRUPTED -> {
+                message = "⚠ Regeneración interrumpida · la próxima vez conduce 15–20 min seguidos"
+                bannerColor = COLOR_RED
+            }
+            soot != null && soot >= 80 -> {
+                message = "FAP al ${soot.toInt()} % · haz 15–20 min por autovía a más de 2.000 rpm para que se limpie"
+                bannerColor = COLOR_RED
+            }
+            else -> {
+                message = null
+                bannerColor = 0
+            }
+        }
+        if (message == null) {
+            regenBanner.visibility = View.GONE
+        } else {
+            regenBanner.text = message
+            regenBanner.background = GradientDrawable().apply {
+                setColor(bannerColor)
+                cornerRadius = dp(10).toFloat()
+            }
+            regenBanner.visibility = View.VISIBLE
+        }
+    }
+
+    private fun askNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (prefs.getBoolean("notif_asked", false)) return
+        prefs.edit().putBoolean("notif_asked", true).apply()
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun notifyUser(title: String, text: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ALERTS, "Avisos del coche", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+        val notification = NotificationCompat.Builder(this, CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(notificationId++, notification)
+    }
+
+    // ---------------------------------------------------------------- Importar / exportar PIDs
+
+    private fun showImportExport() {
+        AlertDialog.Builder(this)
+            .setTitle("PIDs personalizados")
+            .setItems(arrayOf("Importar archivo CSV (formato Torque)", "Pegar texto CSV", "Exportar mis PIDs")) { _, which ->
+                when (which) {
+                    0 -> try {
+                        openCsvLauncher.launch(arrayOf("text/*", "application/csv", "application/octet-stream"))
+                    } catch (e: ActivityNotFoundException) {
+                        toast("No hay gestor de archivos: usa «Pegar texto CSV»")
+                    }
+                    1 -> showPasteCsv()
+                    2 -> exportPids()
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showPasteCsv() {
+        val input = EditText(this).apply {
+            hint = "Nombre,Corto,22XXXX,(A*256+B)/10,0,100,°C,7E0"
+            minLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(makeText(
+                "Una línea por PID: Nombre, Nombre corto, Comando, Fórmula, Mín, Máx, Unidad, Cabecera.",
+                13f, 0xFFDDDDDD.toInt()
+            ).apply { gravity = Gravity.START })
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Pegar PIDs")
+            .setView(box)
+            .setPositiveButton("Importar") { _, _ -> importPidsText(input.text.toString()) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun importPidsText(text: String) {
+        val result = PidImport.parse(text)
+        val existing = customPids.map { it.header + it.command }.toSet()
+        val fresh = result.pids.filter { (it.header + it.command) !in existing }.distinctBy { it.header + it.command }
+        val repeated = result.pids.size - fresh.size
+
+        val msg = StringBuilder()
+        msg.append("Se añadirán ${fresh.size} PIDs.")
+        if (repeated > 0) msg.append("\n$repeated ya estaban y se omiten.")
+        if (result.skipped.isNotEmpty()) {
+            msg.append("\n\n${result.skipped.size} líneas no válidas:\n")
+            msg.append(result.skipped.take(8).joinToString("\n") { "• $it" })
+            if (result.skipped.size > 8) msg.append("\n…")
+        }
+        if (fresh.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("Nada que importar").setMessage(msg.toString())
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Importar PIDs")
+            .setMessage(msg.toString())
+            .setPositiveButton("Añadir") { _, _ ->
+                customPids = customPids + fresh
+                CustomPidStore.save(this, customPids)
+                buildGrid()
+                toast("Importados ${fresh.size} PIDs")
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun exportPids() {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "nando_OBD2 · PIDs personalizados")
+            putExtra(Intent.EXTRA_TEXT, PidImport.toCsv(customPids))
+        }
+        try {
+            startActivity(Intent.createChooser(send, "Exportar PIDs"))
+        } catch (e: ActivityNotFoundException) {
+            toast("No hay ninguna app para compartir")
+        }
+    }
+
+    // ---------------------------------------------------------------- Módulos GMLAN
+
+    private fun showModules() {
+        val conn = connection
+        if (conn == null) {
+            toast("Conecta primero el adaptador")
+            return
+        }
+        val info = makeText(
+            "Busca los módulos del coche que hablan GMLAN (ABS, airbag, carrocería, cuadro…) y lee sus códigos.\n\n" +
+                "Con el contacto puesto. Las lecturas normales se pausan mientras esta ventana está abierta. " +
+                "Algunos módulos (radio, climatizador) van en otro bus y el vLinker no los alcanza.",
+            14f, 0xFFDDDDDD.toInt()
+        ).apply { gravity = Gravity.START }
+        val progress = makeText("", 15f, Color.WHITE).apply { gravity = Gravity.START }
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val btnScan = Button(this).apply { text = "Buscar módulos y leer códigos" }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(info)
+            addView(btnScan)
+            addView(progress)
+            addView(results)
+        }
+        var job: Job? = null
+
+        fun scan() {
+            btnScan.isEnabled = false
+            results.removeAllViews()
+            job = lifecycleScope.launch(Dispatchers.IO) {
+                val found = mutableListOf<Pair<Int, List<Pair<Int, Int>>?>>()
+                try {
+                    for (id in GMLAN_REQUEST_IDS) {
+                        if (!isActive) break
+                        runOnUiThread { progress.text = String.format("Buscando 0x%03X… · %d encontrados", id, found.size) }
+                        if (conn.gmlanProbe(id)) found.add(id to conn.gmlanReadDtcs(id))
+                    }
+                } catch (e: IOException) {
+                    runOnUiThread { progress.text = "Error: ${e.message}" }
+                } finally {
+                    try { conn.restoreDefaults() } catch (e: IOException) { }
+                }
+                withContext(Dispatchers.Main) {
+                    btnScan.isEnabled = true
+                    progress.text = if (found.isEmpty()) "No ha respondido ningún módulo GMLAN." else "${found.size} módulos encontrados."
+                    for ((id, codes) in found) addModuleView(results, conn, id, codes) { scan() }
+                }
+            }
+        }
+
+        btnScan.setOnClickListener { scan() }
+        modulesOpen = true
+        AlertDialog.Builder(this)
+            .setTitle("Módulos (beta)")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton("Cerrar", null)
+            .setOnDismissListener {
+                job?.cancel()
+                modulesOpen = false
+            }
+            .show()
+    }
+
+    private fun addModuleView(
+        box: LinearLayout,
+        conn: ObdConnection,
+        moduleId: Int,
+        codes: List<Pair<Int, Int>>?,
+        onCleared: () -> Unit
+    ) {
+        box.addView(makeText(String.format("Módulo 0x%03X", moduleId), 18f, 0xFFFF9800.toInt()).apply {
+            gravity = Gravity.START
+            setPadding(0, dp(14), 0, dp(2))
+        })
+        when {
+            codes == null -> box.addView(makeText("No permite leer códigos con GMLAN", 14f, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.START })
+            codes.isEmpty() -> box.addView(makeText("Sin códigos ✓", 15f, 0xFF66BB6A.toInt()).apply { gravity = Gravity.START })
+            else -> {
+                for ((dtc, ftb) in codes) {
+                    val code = Dtc.decode(dtc shr 8, dtc and 0xFF)
+                    box.addView(LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(0, dp(4), 0, dp(6))
+                        setOnClickListener { searchCode(code) }
+                        addView(makeText(String.format("%s  (tipo %02X)", code, ftb), 20f, Color.WHITE).apply {
+                            gravity = Gravity.START
+                            typeface = Typeface.MONOSPACE
+                        })
+                        addView(makeText(DtcDatabase.describe(this@MainActivity, code), 14f, 0xFFDDDDDD.toInt()).apply {
+                            gravity = Gravity.START
+                        })
+                    })
+                }
+                box.addView(Button(this).apply {
+                    text = "Borrar códigos de este módulo"
+                    setOnClickListener { confirmClearModule(conn, moduleId, onCleared) }
+                })
+            }
+        }
+    }
+
+    private fun confirmClearModule(conn: ObdConnection, id: Int, onDone: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(String.format("¿Borrar los códigos del módulo 0x%03X?", id))
+            .setMessage(
+                "Hazlo con el contacto puesto y el motor parado.\n\n" +
+                    "Borrar no repara nada: si la avería sigue, el código volverá. " +
+                    "Con el airbag o los frenos, revisa la causa en un taller antes de borrar."
+            )
+            .setPositiveButton("Borrar") { _, _ ->
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val ok = try { conn.gmlanClearDtcs(id) } catch (e: IOException) { false }
+                    withContext(Dispatchers.Main) {
+                        toast(if (ok) "Códigos borrados" else "El módulo no confirmó el borrado")
+                        onDone()
+                    }
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- Ajustes del vehículo
+
+    /** La casilla de presión en bar no tiene sentido en motores con manocontacto. */
+    private fun hiddenByVehicle(c: CustomPid) =
+        c.command == OIL_PRESSURE_CMD && oilSensorType == OilSensorType.SWITCH
+
+    private fun hasRealtimeOilSource() =
+        oilSensorType != OilSensorType.PRESSURE && oilPressureSource != null
+
+    private fun showVehicleSettings() {
+        val labels = arrayOf(
+            "Automático",
+            "Sensor de presión (marca bar)",
+            "Manocontacto ON/OFF (solo testigo)"
+        )
+        val switchInfo = oilPressureSource?.let { "Manocontacto configurado: ${it.describe()}" }
+            ?: "Manocontacto sin configurar: búscalo en Más ⋮ → Escáner de PIDs"
+        val info = makeText(
+            "Tipo de sensor de presión de aceite de tu motor.\n\n" +
+                "• Automático: usa el sensor en bar si responde; si no, el manocontacto o los códigos de avería.\n" +
+                "• Sensor de presión: el motor mide la presión (casilla en bar).\n" +
+                "• Manocontacto: el motor solo sabe si hay presión o no; se oculta la casilla en bar.\n\n" +
+                switchInfo,
+            14f, 0xFFDDDDDD.toInt()
+        ).apply {
+            gravity = Gravity.START
+            setPadding(dp(24), dp(8), dp(24), 0)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Ajustes del vehículo")
+            .setView(info)
+            .setSingleChoiceItems(labels, oilSensorType.ordinal) { dialog, which ->
+                oilSensorType = OilSensorType.values()[which]
+                prefs.edit().putString("oil_sensor_type", oilSensorType.name).apply()
+                oilSensorOk = false
+                lampStates.remove(lampOilPressure)
+                setLamp(lampOilPressure, "PRESIÓN ACEITE", Lamp.UNKNOWN)
+                buildGrid()
+                dialog.dismiss()
+                if (oilSensorType == OilSensorType.SWITCH && oilPressureSource == null) {
+                    toast("Ahora busca el manocontacto en Más ⋮ → Escáner de PIDs")
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
     // ---------------------------------------------------------------- Testigos de aceite
 
     private fun resetOilLamps() {
@@ -621,14 +1057,14 @@ class MainActivity : AppCompatActivity() {
     private fun setLamp(view: TextView, label: String, state: Lamp) = runOnUiThread {
         if (lampStates[view] == state) return@runOnUiThread   // sin cambios: no reiniciar el parpadeo
         lampStates[view] = state
-        val color = when (state) {
+        val lampColor = when (state) {
             Lamp.UNKNOWN -> 0xFF5A5A5A.toInt()
             Lamp.OK -> 0xFF2E7D32.toInt()
             Lamp.ALERT -> COLOR_RED
         }
         view.text = (if (state == Lamp.ALERT) "⚠ " else "● ") + label
         view.background = GradientDrawable().apply {
-            setColor(color)
+            setColor(lampColor)
             cornerRadius = dp(10).toFloat()
         }
         lampAnimators.remove(view)?.cancel()
@@ -648,7 +1084,7 @@ class MainActivity : AppCompatActivity() {
         val pending = try { Dtc.parse(conn.query(STD_HEADER, "07", 5000)) } catch (e: ObdTimeoutException) { null }
         if (stored == null && pending == null) return   // sin respuesta: se dejan como estaban
         val codes = (stored ?: emptyList()) + (pending ?: emptyList())
-        if (oilPressureSource == null) {
+        if (!hasRealtimeOilSource() && !oilSensorOk) {
             setLamp(lampOilPressure, "PRESIÓN ACEITE",
                 if (codes.any { it in OIL_PRESSURE_CODES }) Lamp.ALERT else Lamp.OK)
         }
@@ -896,7 +1332,7 @@ class MainActivity : AppCompatActivity() {
 
         dtcOpen = true
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Códigos de avería (motor)")
+            .setTitle("Diagnóstico del motor")
             .setView(scroll)
             .setPositiveButton("Leer de nuevo", null)
             .setNeutralButton("Borrar códigos", null)
@@ -922,10 +1358,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun readDtcs(conn: ObdConnection): DtcResult = try {
+        fun twoBytes(cmd: String): Int? = try {
+            conn.query(STD_HEADER, cmd)?.let { b -> if (b.size >= 2) b[0] * 256 + b[1] else null }
+        } catch (e: ObdTimeoutException) {
+            null
+        }
+        val readiness = try {
+            Readiness.parse(conn.query(STD_HEADER, "0101"))
+        } catch (e: ObdTimeoutException) {
+            null
+        }
+        val warmUps = try {
+            conn.query(STD_HEADER, "0130")?.getOrNull(0)
+        } catch (e: ObdTimeoutException) {
+            null
+        }
         DtcResult(
             stored = Dtc.parse(conn.query(STD_HEADER, "03", 5000)),
             pending = Dtc.parse(conn.query(STD_HEADER, "07", 5000)),
-            error = null
+            error = null,
+            permanent = try { Dtc.parse(conn.query(STD_HEADER, "0A", 5000)) } catch (e: ObdTimeoutException) { null },
+            readiness = readiness,
+            clearStats = ClearStats(
+                kmWithMil = twoBytes("0121"),
+                warmUps = warmUps,
+                kmSinceClear = twoBytes("0131"),
+                minutesSinceClear = twoBytes("014E")
+            )
         )
     } catch (e: IOException) {
         DtcResult(null, null, e.message ?: "Error de comunicación")
@@ -937,9 +1396,12 @@ class MainActivity : AppCompatActivity() {
             box.addView(makeText("Error: ${r.error}", 16f, 0xFFFF5252.toInt()))
             return
         }
+        addReadinessSection(box, r)
         addDtcSection(box, "Confirmados", r.stored)
         addDtcSection(box, "Pendientes", r.pending)
-        if (!r.stored.isNullOrEmpty() || !r.pending.isNullOrEmpty()) {
+        // Permanentes: solo si la centralita los soporta (modo 0A)
+        if (r.permanent != null) addDtcSection(box, "Permanentes (no se borran con la app)", r.permanent)
+        if (!r.stored.isNullOrEmpty() || !r.pending.isNullOrEmpty() || !r.permanent.isNullOrEmpty()) {
             box.addView(makeText("Toca un código para buscarlo en internet.", 13f, 0xFFAAAAAA.toInt()).apply {
                 setPadding(0, dp(16), 0, 0)
             })
@@ -955,13 +1417,78 @@ class MainActivity : AppCompatActivity() {
             codes == null -> box.addView(makeText("La centralita no responde", 15f, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.START })
             codes.isEmpty() -> box.addView(makeText("Ninguno ✓", 16f, 0xFF66BB6A.toInt()).apply { gravity = Gravity.START })
             else -> for (code in codes) {
-                box.addView(makeText(code, 24f, Color.WHITE).apply {
-                    gravity = Gravity.START
-                    typeface = Typeface.MONOSPACE
-                    setPadding(0, dp(6), 0, dp(6))
+                val severity = DtcDatabase.severity(this, code)
+                val (sevText, sevColor) = when (severity) {
+                    3 -> "Grave: revísalo cuanto antes" to COLOR_RED
+                    2 -> "Moderada: revísalo pronto" to COLOR_ORANGE
+                    1 -> "Leve" to 0xFF66BB6A.toInt()
+                    else -> null to 0
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, dp(6), 0, dp(8))
                     setOnClickListener { searchCode(code) }
-                })
+                    addView(makeText(code, 22f, sevColor.takeIf { it != 0 } ?: Color.WHITE).apply {
+                        gravity = Gravity.START
+                        typeface = Typeface.MONOSPACE
+                    })
+                    addView(makeText(DtcDatabase.describe(this@MainActivity, code), 15f, Color.WHITE).apply {
+                        gravity = Gravity.START
+                    })
+                    if (sevText != null) {
+                        addView(makeText(sevText, 13f, sevColor).apply { gravity = Gravity.START })
+                    }
+                }
+                box.addView(row)
             }
+        }
+    }
+
+    /** Testigo, monitores de emisiones (ITV) y datos desde el último borrado. */
+    private fun addReadinessSection(box: LinearLayout, r: DtcResult) {
+        fun title(t: String) = box.addView(makeText(t, 18f, 0xFFFF9800.toInt()).apply {
+            gravity = Gravity.START
+            setPadding(0, dp(8), 0, dp(4))
+        })
+        fun line(t: String, color: Int = Color.WHITE) =
+            box.addView(makeText(t, 15f, color).apply { gravity = Gravity.START })
+
+        val rd = r.readiness
+        title("Estado para la ITV")
+        if (rd == null) {
+            line("La centralita no informa de los monitores", 0xFFAAAAAA.toInt())
+        } else {
+            if (rd.milOn) line("● Testigo de avería ENCENDIDO", COLOR_RED)
+            else line("● Testigo de avería apagado", 0xFF66BB6A.toInt())
+
+            val pending = rd.incomplete
+            if (pending.isEmpty()) {
+                line("✔ Todos los monitores listos (${rd.supported.size})", 0xFF66BB6A.toInt())
+            } else {
+                line("⚠ ${pending.size} de ${rd.supported.size} monitores sin completar", COLOR_ORANGE)
+            }
+            for (m in rd.supported) {
+                line(
+                    (if (m.complete) "   ✔ " else "   ✖ ") + m.name,
+                    if (m.complete) 0xFFCCCCCC.toInt() else COLOR_ORANGE
+                )
+            }
+            if (pending.isNotEmpty()) {
+                line(
+                    "Los monitores se completan conduciendo: varios trayectos mixtos (ciudad y carretera, " +
+                        "con el motor caliente) durante unos días. Hazlo antes de pasar la ITV si has borrado códigos.",
+                    0xFFAAAAAA.toInt()
+                )
+            }
+        }
+
+        val cs = r.clearStats
+        if (cs != null && (cs.kmSinceClear != null || cs.warmUps != null || cs.kmWithMil != null)) {
+            title("Desde el último borrado de códigos")
+            cs.kmSinceClear?.let { line("Recorrido: $it km") }
+            cs.warmUps?.let { line("Arranques con el motor calentado: $it") }
+            cs.minutesSinceClear?.let { line("Tiempo con el motor en marcha: ${it / 60} h ${it % 60} min") }
+            cs.kmWithMil?.let { if (it > 0) line("Con el testigo encendido: $it km", COLOR_RED) }
         }
     }
 
@@ -1146,6 +1673,10 @@ class MainActivity : AppCompatActivity() {
         private const val COLOR_BLUE = 0xFF4FC3F7.toInt()
 
         private const val OIL_CHECK_MS = 10_000L
+        private const val OIL_PRESSURE_CMD = "222345"
+        /** Por debajo de esta presión (bar) el testigo se pone rojo */
+        private const val OIL_LOW_BAR = 0.3
+        private const val CHANNEL_ALERTS = "avisos"
         /** P0524 = presión de aceite demasiado baja; P0521 = presión fuera de rango */
         private val OIL_PRESSURE_CODES = setOf("P0524", "P0521")
         /** P250F = nivel de aceite demasiado bajo */
@@ -1154,5 +1685,11 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_CONSOLE = 1
         private const val MENU_ADD_PID = 2
         private const val MENU_SCANNER = 3
+        private const val MENU_VEHICLE = 4
+        private const val MENU_MODULES = 5
+        private const val MENU_IMPORT = 6
+
+        /** Direcciones GMLAN de petición que se prueban (respuestas en +0x400) */
+        private val GMLAN_REQUEST_IDS = 0x240..0x25F
     }
 }

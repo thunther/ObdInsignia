@@ -4,7 +4,10 @@ package es.nando.obdinsignia
 data class DtcResult(
     val stored: List<String>?,
     val pending: List<String>?,
-    val error: String?
+    val error: String?,
+    val permanent: List<String>? = null,
+    val readiness: Readiness? = null,
+    val clearStats: ClearStats? = null
 )
 
 object Dtc {

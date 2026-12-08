@@ -114,6 +114,83 @@ class ObdConnection(private val device: BluetoothDevice) {
         throw ObdTimeoutException("Sin respuesta a $command")
     }
 
+    // ---------------------------------------------------------------- GMLAN (módulos GM/Opel)
+    // Peticiones a 0x24x, respuestas por 0x64x (ISO-TP) y 0x54x (tramas UUDT con los códigos).
+
+    private fun sendQuiet(cmd: String) {
+        try { send(cmd) } catch (ignored: ObdTimeoutException) { }
+    }
+
+    /** Deja el adaptador como estaba para las lecturas normales. */
+    @Synchronized
+    fun restoreDefaults() {
+        sendQuiet("ATCAF1")
+        sendQuiet("ATCRA")
+        sendQuiet("ATH0")
+        currentHeader = null
+    }
+
+    /** ¿Responde un módulo en esta dirección? (TesterPresent $3E → $7E) */
+    @Synchronized
+    fun gmlanProbe(requestId: Int): Boolean {
+        val rx = String.format("%03X", requestId + 0x400)
+        sendQuiet("ATCAF1")
+        send(String.format("ATSH%03X", requestId))
+        send("ATCRA$rx")
+        currentHeader = null
+        val raw = try { send("3E", 800) } catch (e: ObdTimeoutException) { return false }
+        return raw.replace(" ", "").contains("7E")
+    }
+
+    /**
+     * Lee los códigos de un módulo con el servicio GMLAN $A9 81 (por máscara de estado).
+     * Devuelve pares (código de 2 bytes, byte de tipo de fallo) o null si el módulo no lo admite.
+     */
+    @Synchronized
+    fun gmlanReadDtcs(requestId: Int): List<Pair<Int, Int>>? {
+        val low = String.format("%02X", requestId and 0xFF)
+        try {
+            send("ATCAF0")                                  // tramas en bruto: hay que poner el byte de longitud
+            send(String.format("ATSH%03X", requestId))
+            send("ATCRAX$low")                              // acepta 0x54x (códigos) y 0x64x (respuestas)
+            currentHeader = null
+            val raw = send("03A98112", 3000)
+            val result = mutableListOf<Pair<Int, Int>>()
+            var negative = false
+            for (line in raw.split('\n')) {
+                val hex = line.replace(" ", "")
+                if (hex.length < 4 || !hex.matches(Regex("[0-9A-Fa-f]+"))) continue
+                val b = IntArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16) }
+                when {
+                    b[0] == 0x81 && b.size >= 4 -> {
+                        val dtc = (b[1] shl 8) or b[2]
+                        if (dtc != 0) result.add(dtc to b[3])
+                    }
+                    b.size >= 3 && b[1] == 0x7F && b[2] == 0xA9 -> negative = true
+                }
+            }
+            return if (negative && result.isEmpty()) null else result
+        } finally {
+            restoreDefaults()
+        }
+    }
+
+    /** Borra los códigos de un módulo (GMLAN $04). true si el módulo lo confirma ($44). */
+    @Synchronized
+    fun gmlanClearDtcs(requestId: Int): Boolean {
+        val rx = String.format("%03X", requestId + 0x400)
+        try {
+            send("ATCAF0")
+            send(String.format("ATSH%03X", requestId))
+            send("ATCRA$rx")
+            currentHeader = null
+            val raw = send("0104", 3000).replace(" ", "").replace("\n", "")
+            return raw.startsWith("0144") || raw.contains("0144")
+        } finally {
+            restoreDefaults()
+        }
+    }
+
     fun close() {
         try { socket?.close() } catch (ignored: IOException) { }
         socket = null

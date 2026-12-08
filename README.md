@@ -20,3 +20,8 @@ App Android (Kotlin) para leer datos del motor del Opel Insignia 2.0 CDTI (2010)
 - En la casilla: `N/D` = la ECU no devuelve ese dato, `T/O` = sin respuesta, `ERR` = la fórmula pide más bytes de los que llegan.
 
 Solo Bluetooth clásico (SPP). Los vLinker solo BLE no están soportados.
+
+## Créditos de datos
+- PIDs de la centralita Opel/GM (presión y temperatura de aceite, vida del aceite, FAP, regeneraciones, turbo): [OBDb](https://github.com/OBDb), licencia CC BY-SA 4.0, tal como los recoge [OpenOBD](https://github.com/Garcy99/OpenOBD) (licencia MIT).
+- Descripciones en español de los códigos de avería y su gravedad: [OpenOBD](https://github.com/Garcy99/OpenOBD) (licencia MIT).
+- Detalle de licencias en `THIRD_PARTY_NOTICES.md`.

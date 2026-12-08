@@ -19,6 +19,17 @@ class Formula(private val text: String) {
         return v
     }
 
+    private fun byteIndex(ch: Char): Int {
+        val u = ch.uppercaseChar()
+        if (u !in 'A'..'H') throw IllegalArgumentException("byte no válido '$ch' (usa A…H)")
+        return u - 'A'
+    }
+
+    private fun byteValue(i: Int): Int {
+        if (i >= vars.size) throw IllegalArgumentException("la respuesta no trae el byte ${'A' + i}")
+        return vars[i]
+    }
+
     private fun skipWs() {
         while (pos < text.length && text[pos].isWhitespace()) pos++
     }
@@ -68,11 +79,42 @@ class Formula(private val text: String) {
                 while (pos < text.length && (text[pos].isDigit() || text[pos] == '.')) pos++
                 text.substring(start, pos).toDouble()
             }
-            c.uppercaseChar() in 'A'..'H' -> {
-                val i = c.uppercaseChar() - 'A'
+            // Bit de un byte, estilo Torque: {A:7}
+            c == '{' -> {
                 pos++
-                if (i >= vars.size) throw IllegalArgumentException("la respuesta no trae el byte ${c.uppercaseChar()}")
-                vars[i].toDouble()
+                skipWs()
+                val i = byteIndex(text.getOrNull(pos) ?: ' ')
+                pos++
+                skipWs()
+                if (pos >= text.length || text[pos] != ':') throw IllegalArgumentException("falta ':' en {byte:bit}")
+                pos++
+                val start = pos
+                while (pos < text.length && text[pos].isDigit()) pos++
+                val bit = text.substring(start, pos).toIntOrNull() ?: throw IllegalArgumentException("bit no válido")
+                skipWs()
+                if (pos >= text.length || text[pos] != '}') throw IllegalArgumentException("falta '}'")
+                pos++
+                ((byteValue(i) shr bit) and 1).toDouble()
+            }
+            c.isLetter() -> {
+                val start = pos
+                while (pos < text.length && text[pos].isLetter()) pos++
+                val word = text.substring(start, pos).uppercase()
+                when {
+                    word.length == 1 -> byteValue(byteIndex(word[0])).toDouble()
+                    // Signed(A): byte con signo (-128…127)
+                    word == "SIGNED" -> {
+                        skipWs()
+                        if (pos >= text.length || text[pos] != '(') throw IllegalArgumentException("falta '(' tras SIGNED")
+                        pos++
+                        val v = expr()
+                        skipWs()
+                        if (pos >= text.length || text[pos] != ')') throw IllegalArgumentException("falta ')'")
+                        pos++
+                        if (v >= 128) v - 256 else v
+                    }
+                    else -> throw IllegalArgumentException("función no admitida '$word'")
+                }
             }
             else -> throw IllegalArgumentException("carácter no válido '$c'")
         }
