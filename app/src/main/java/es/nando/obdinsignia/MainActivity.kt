@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.content.res.Configuration
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -60,6 +62,12 @@ class MainActivity : AppCompatActivity() {
     private val tiles = LinkedHashMap<String, Tile>()
     private val values = HashMap<String, String>()
     private val colors = HashMap<String, Int>()
+
+    // Testigos de aceite
+    private enum class Lamp { UNKNOWN, OK, ALERT }
+    private lateinit var lampOilPressure: TextView
+    private lateinit var lampOilLevel: TextView
+    private val lampAnimators = HashMap<TextView, ObjectAnimator>()
 
     @Volatile private var customPids: List<CustomPid> = emptyList()
     @Volatile private var connection: ObdConnection? = null
@@ -138,6 +146,9 @@ class MainActivity : AppCompatActivity() {
 
         grid = findViewById(R.id.grid)
         statusView = findViewById(R.id.status)
+        lampOilPressure = findViewById(R.id.lampOilPressure)
+        lampOilLevel = findViewById(R.id.lampOilLevel)
+        resetOilLamps()
         connectButton = findViewById(R.id.btnConnect)
 
         connectButton.setOnClickListener {
@@ -441,6 +452,7 @@ class MainActivity : AppCompatActivity() {
                 connection = null
                 conn.close()
                 runOnUiThread { connectButton.text = "Conectar" }
+                resetOilLamps()
             }
         }
     }
@@ -459,10 +471,17 @@ class MainActivity : AppCompatActivity() {
         }
 
     private suspend fun pollLoop(conn: ObdConnection, baroKpa: Double) {
+        var lastOilCheck = 0L
         while (currentCoroutineContext().isActive) {
             if (consoleOpen || dtcOpen) {
                 delay(200)
                 continue
+            }
+
+            // Testigos de aceite: se revisan los códigos de avería cada 10 s
+            if (System.currentTimeMillis() - lastOilCheck > OIL_CHECK_MS) {
+                checkOil(conn)
+                lastOilCheck = System.currentTimeMillis()
             }
 
             // Datos principales
@@ -570,6 +589,48 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    // ---------------------------------------------------------------- Testigos de aceite
+
+    private fun resetOilLamps() {
+        setLamp(lampOilPressure, "PRESIÓN ACEITE", Lamp.UNKNOWN)
+        setLamp(lampOilLevel, "NIVEL ACEITE", Lamp.UNKNOWN)
+    }
+
+    /** Verde = sin avisos, rojo parpadeando = la centralita registra el código, gris = sin datos. */
+    private fun setLamp(view: TextView, label: String, state: Lamp) = runOnUiThread {
+        val color = when (state) {
+            Lamp.UNKNOWN -> 0xFF5A5A5A.toInt()
+            Lamp.OK -> 0xFF2E7D32.toInt()
+            Lamp.ALERT -> COLOR_RED
+        }
+        view.text = (if (state == Lamp.ALERT) "⚠ " else "● ") + label
+        view.background = GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(10).toFloat()
+        }
+        lampAnimators.remove(view)?.cancel()
+        view.alpha = 1f
+        if (state == Lamp.ALERT) {
+            lampAnimators[view] = ObjectAnimator.ofFloat(view, "alpha", 1f, 0.2f).apply {
+                duration = 450
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
+        }
+    }
+
+    private fun checkOil(conn: ObdConnection) {
+        val stored = try { Dtc.parse(conn.query(STD_HEADER, "03", 5000)) } catch (e: ObdTimeoutException) { null }
+        val pending = try { Dtc.parse(conn.query(STD_HEADER, "07", 5000)) } catch (e: ObdTimeoutException) { null }
+        if (stored == null && pending == null) return   // sin respuesta: se dejan como estaban
+        val codes = (stored ?: emptyList()) + (pending ?: emptyList())
+        setLamp(lampOilPressure, "PRESIÓN ACEITE",
+            if (codes.any { it in OIL_PRESSURE_CODES }) Lamp.ALERT else Lamp.OK)
+        setLamp(lampOilLevel, "NIVEL ACEITE",
+            if (codes.any { it in OIL_LEVEL_CODES }) Lamp.ALERT else Lamp.OK)
     }
 
     // ---------------------------------------------------------------- Códigos de avería
@@ -837,6 +898,12 @@ class MainActivity : AppCompatActivity() {
         private const val COLOR_RED = 0xFFFF3B30.toInt()
         private const val COLOR_ORANGE = 0xFFFF9800.toInt()
         private const val COLOR_BLUE = 0xFF4FC3F7.toInt()
+
+        private const val OIL_CHECK_MS = 10_000L
+        /** P0524 = presión de aceite demasiado baja; P0521 = presión fuera de rango */
+        private val OIL_PRESSURE_CODES = setOf("P0524", "P0521")
+        /** P250F = nivel de aceite demasiado bajo */
+        private val OIL_LEVEL_CODES = setOf("P250F")
 
         private const val MENU_CONSOLE = 1
         private const val MENU_ADD_PID = 2
