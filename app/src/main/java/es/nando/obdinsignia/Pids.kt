@@ -36,6 +36,13 @@ data class CustomPid(
 ) {
     val key: String get() = "c:$header:$command:$name"
 
+    /** false = solo en "Ver más" (km medios entre regeneraciones y regeneraciones interrumpidas) */
+    val primary: Boolean get() = command !in SECONDARY_COMMANDS
+
+    companion object {
+        private val SECONDARY_COMMANDS = setOf("223278", "223047")
+    }
+
     fun validate(): String? {
         if (name.isEmpty()) return "Pon un nombre"
         if (!header.matches(Regex("[0-9A-F]{3}|[0-9A-F]{6}"))) return "Cabecera no válida (3 o 6 caracteres hex, ej. 7E0)"

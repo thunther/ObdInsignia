@@ -191,14 +191,16 @@ class MainActivity : AppCompatActivity() {
             if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
 
         // Principal: datos del FAP (y demás PIDs personalizados), refrigerante y batería
-        for (c in customPids) addTile(c.key, c.name, c.unit, c)
+        for (c in customPids.filter { it.primary }) addTile(c.key, c.name, c.unit, c)
         for (p in StandardPids.ALL.filter { it.primary }) addTile(p.key, p.label, p.unit, null)
         addTile(KEY_VOLT, "Batería", "V", null)
 
         addShowMoreButton()
 
-        // "Ver más": RPM, carga, aire de admisión y turbo
+        // "Ver más": km medios entre regeneraciones, regeneraciones interrumpidas,
+        // RPM, carga, aire de admisión y turbo
         if (showMore) {
+            for (c in customPids.filter { !it.primary }) addTile(c.key, c.name, c.unit, c)
             for (p in StandardPids.ALL.filter { !it.primary }) addTile(p.key, p.label, p.unit, null)
             addTile(KEY_BOOST, "Turbo", "bar", null)
         }
@@ -476,6 +478,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             for (c in customPids) {
+                if (!c.primary && !showMore) continue
                 var value: Double? = null
                 val text = try {
                     val bytes = conn.query(c.header, c.command)
