@@ -34,6 +34,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -116,6 +117,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var showMore = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Pantalla de inicio con el logo durante ~300 ms
+        val splashStart = System.currentTimeMillis()
+        installSplashScreen().setKeepOnScreenCondition {
+            System.currentTimeMillis() - splashStart < 300
+        }
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

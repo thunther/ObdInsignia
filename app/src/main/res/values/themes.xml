@@ -4,4 +4,11 @@
         <item name="colorAccent">#FF9800</item>
         <item name="colorPrimary">#FF9800</item>
     </style>
+
+    <!-- Pantalla de inicio: logo sobre fondo oscuro -->
+    <style name="Theme.ObdInsignia.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#1C1C1E</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.ObdInsignia</item>
+    </style>
 </resources>
