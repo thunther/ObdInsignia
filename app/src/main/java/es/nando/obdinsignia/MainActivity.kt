@@ -73,6 +73,16 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var connection: ObdConnection? = null
     @Volatile private var consoleOpen = false
     @Volatile private var dtcOpen = false
+    @Volatile private var scannerOpen = false
+
+    // Escáner de PIDs (se guarda mientras la app esté abierta)
+    private var scanOff: Map<Int, IntArray> = emptyMap()
+    private var scanOn: Map<Int, IntArray> = emptyMap()
+    private var scanJob: Job? = null
+
+    // Fuente en tiempo real del testigo de presión (si se ha elegido en el escáner)
+    @Volatile private var oilPressureSource: LampSource? = null
+    private val lampStates = HashMap<TextView, Lamp>()
     private var pollJob: Job? = null
 
     private val prefs by lazy { getSharedPreferences("obd", MODE_PRIVATE) }
@@ -149,6 +159,7 @@ class MainActivity : AppCompatActivity() {
         lampOilPressure = findViewById(R.id.lampOilPressure)
         lampOilLevel = findViewById(R.id.lampOilLevel)
         resetOilLamps()
+        oilPressureSource = LampSource.load(prefs, "oil_pressure")
         connectButton = findViewById(R.id.btnConnect)
 
         connectButton.setOnClickListener {
@@ -159,10 +170,12 @@ class MainActivity : AppCompatActivity() {
             PopupMenu(this, moreButton).apply {
                 menu.add(0, MENU_CONSOLE, 0, "Consola")
                 menu.add(0, MENU_ADD_PID, 1, "Añadir PID")
+                menu.add(0, MENU_SCANNER, 2, "Escáner de PIDs")
                 setOnMenuItemClickListener { item ->
                     when (item.itemId) {
                         MENU_CONSOLE -> showConsole()
                         MENU_ADD_PID -> showAddPidDialog()
+                        MENU_SCANNER -> showScanner()
                     }
                     true
                 }
@@ -473,7 +486,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun pollLoop(conn: ObdConnection, baroKpa: Double) {
         var lastOilCheck = 0L
         while (currentCoroutineContext().isActive) {
-            if (consoleOpen || dtcOpen) {
+            if (consoleOpen || dtcOpen || scannerOpen) {
                 delay(200)
                 continue
             }
@@ -482,6 +495,12 @@ class MainActivity : AppCompatActivity() {
             if (System.currentTimeMillis() - lastOilCheck > OIL_CHECK_MS) {
                 checkOil(conn)
                 lastOilCheck = System.currentTimeMillis()
+            }
+            // Presión de aceite en tiempo real, si se ha configurado con el escáner
+            oilPressureSource?.let { src ->
+                val bytes = try { conn.query("7E0", src.command) } catch (e: ObdTimeoutException) { null }
+                val alert = bytes?.let { src.isAlert(it) }
+                if (alert != null) setLamp(lampOilPressure, "PRESIÓN ACEITE", if (alert) Lamp.ALERT else Lamp.OK)
             }
 
             // Datos principales
@@ -600,6 +619,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Verde = sin avisos, rojo parpadeando = la centralita registra el código, gris = sin datos. */
     private fun setLamp(view: TextView, label: String, state: Lamp) = runOnUiThread {
+        if (lampStates[view] == state) return@runOnUiThread   // sin cambios: no reiniciar el parpadeo
+        lampStates[view] = state
         val color = when (state) {
             Lamp.UNKNOWN -> 0xFF5A5A5A.toInt()
             Lamp.OK -> 0xFF2E7D32.toInt()
@@ -627,10 +648,235 @@ class MainActivity : AppCompatActivity() {
         val pending = try { Dtc.parse(conn.query(STD_HEADER, "07", 5000)) } catch (e: ObdTimeoutException) { null }
         if (stored == null && pending == null) return   // sin respuesta: se dejan como estaban
         val codes = (stored ?: emptyList()) + (pending ?: emptyList())
-        setLamp(lampOilPressure, "PRESIÓN ACEITE",
-            if (codes.any { it in OIL_PRESSURE_CODES }) Lamp.ALERT else Lamp.OK)
+        if (oilPressureSource == null) {
+            setLamp(lampOilPressure, "PRESIÓN ACEITE",
+                if (codes.any { it in OIL_PRESSURE_CODES }) Lamp.ALERT else Lamp.OK)
+        }
         setLamp(lampOilLevel, "NIVEL ACEITE",
             if (codes.any { it in OIL_LEVEL_CODES }) Lamp.ALERT else Lamp.OK)
+    }
+
+    // ---------------------------------------------------------------- Escáner de PIDs
+
+    private fun showScanner() {
+        val conn = connection
+        if (conn == null) {
+            toast("Conecta primero el adaptador")
+            return
+        }
+
+        val info = makeText(
+            "Busca el manocontacto de presión de aceite comparando la centralita del motor en dos momentos.\n\n" +
+                "1) Contacto puesto y motor PARADO → pulsa el paso 1 (tarda unos minutos).\n" +
+                "2) Arranca el motor → pulsa el paso 2 (es rápido).\n\n" +
+                "Las lecturas normales se pausan mientras esta ventana está abierta.",
+            14f, 0xFFDDDDDD.toInt()
+        ).apply { gravity = Gravity.START }
+
+        val ranges = EditText(this).apply {
+            setText(prefs.getString("scan_ranges", PidScanner.DEFAULT_RANGES))
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            hint = "Rangos (hex), ej. 1000-14FF, 3000-33FF"
+        }
+        val btnOff = Button(this).apply { text = "1 · Escanear con motor parado" }
+        val btnOn = Button(this).apply { text = "2 · Leer con motor en marcha" }
+        val btnShare = Button(this).apply { text = "Compartir resultados" }
+        val progress = makeText("", 15f, Color.WHITE).apply { gravity = Gravity.START }
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val current = oilPressureSource
+        val sourceText = makeText(
+            if (current != null) "Presión de aceite en tiempo real: ${current.describe()}" else "",
+            13f, 0xFF66BB6A.toInt()
+        ).apply { gravity = Gravity.START }
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(info)
+            addView(ranges)
+            addView(btnOff)
+            addView(btnOn)
+            addView(progress)
+            addView(results)
+            addView(btnShare)
+            addView(sourceText)
+            if (current != null) {
+                addView(Button(this@MainActivity).apply {
+                    text = "Volver a usar los códigos de avería"
+                    setOnClickListener {
+                        LampSource.clear(prefs, "oil_pressure")
+                        oilPressureSource = null
+                        sourceText.text = "Testigo de presión: según códigos de avería"
+                        visibility = android.view.View.GONE
+                    }
+                })
+            }
+        }
+
+        fun refreshButtons(running: Boolean) {
+            btnOff.isEnabled = !running
+            btnOn.isEnabled = !running && scanOff.isNotEmpty()
+            btnShare.isEnabled = !running && scanOff.isNotEmpty()
+        }
+
+        fun showCandidates() {
+            results.removeAllViews()
+            val list = PidScanner.candidates(scanOff, scanOn)
+            if (list.isEmpty()) {
+                results.addView(makeText("Ningún dato cambió en un solo bit. Prueba con otros rangos o comparte los resultados.", 14f, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.START })
+                return
+            }
+            results.addView(makeText("Candidatos (toca para usar):", 15f, 0xFFFF9800.toInt()).apply {
+                gravity = Gravity.START
+                setPadding(0, dp(8), 0, dp(4))
+            })
+            for (c in list.take(30)) {
+                val label = String.format(
+                    "%s · byte %c · bit %d:  %02X → %02X",
+                    PidScanner.command(c.did), 'A' + c.byteIndex,
+                    Integer.numberOfTrailingZeros(c.mask), c.offByte, c.onByte
+                )
+                results.addView(makeText(label, 15f, Color.WHITE).apply {
+                    gravity = Gravity.START
+                    typeface = Typeface.MONOSPACE
+                    setPadding(0, dp(6), 0, dp(6))
+                    setOnClickListener { chooseCandidate(c, sourceText) }
+                })
+            }
+        }
+
+        btnOff.setOnClickListener {
+            val parsed = PidScanner.parseRanges(ranges.text.toString())
+            if (parsed == null) {
+                toast("Rangos no válidos. Ejemplo: 1000-14FF, 3000-33FF")
+                return@setOnClickListener
+            }
+            prefs.edit().putString("scan_ranges", ranges.text.toString()).apply()
+            results.removeAllViews()
+            refreshButtons(true)
+            val total = parsed.sumOf { it.last - it.first + 1 }
+            scanJob = lifecycleScope.launch(Dispatchers.IO) {
+                val found = LinkedHashMap<Int, IntArray>()
+                var done = 0
+                try {
+                    for (range in parsed) for (did in range) {
+                        if (!isActive) break
+                        val bytes = try {
+                            conn.query("7E0", PidScanner.command(did), 1000)
+                        } catch (e: ObdTimeoutException) {
+                            null
+                        }
+                        if (bytes != null && bytes.isNotEmpty()) found[did] = bytes
+                        done++
+                        if (done % 8 == 0 || done == total) {
+                            val msg = String.format("Escaneando %04X · %d / %d · %d responden", did, done, total, found.size)
+                            runOnUiThread { progress.text = msg }
+                        }
+                    }
+                } catch (e: IOException) {
+                    runOnUiThread { progress.text = "Error: ${e.message}" }
+                }
+                scanOff = found
+                scanOn = emptyMap()
+                withContext(Dispatchers.Main) {
+                    progress.text = "Paso 1 terminado: ${found.size} datos responden. Arranca el motor y pulsa el paso 2."
+                    refreshButtons(false)
+                }
+            }
+        }
+
+        btnOn.setOnClickListener {
+            refreshButtons(true)
+            scanJob = lifecycleScope.launch(Dispatchers.IO) {
+                val read = LinkedHashMap<Int, IntArray>()
+                try {
+                    for (did in scanOff.keys) {
+                        if (!isActive) break
+                        val bytes = try {
+                            conn.query("7E0", PidScanner.command(did), 1000)
+                        } catch (e: ObdTimeoutException) {
+                            null
+                        }
+                        if (bytes != null) read[did] = bytes
+                        runOnUiThread { progress.text = "Leyendo ${read.size} / ${scanOff.size}…" }
+                    }
+                } catch (e: IOException) {
+                    runOnUiThread { progress.text = "Error: ${e.message}" }
+                }
+                scanOn = read
+                withContext(Dispatchers.Main) {
+                    progress.text = "Paso 2 terminado."
+                    showCandidates()
+                    refreshButtons(false)
+                }
+            }
+        }
+
+        btnShare.setOnClickListener {
+            val text = PidScanner.report(scanOff, scanOn)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "nando_OBD2 · escaneo de PIDs")
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            try {
+                startActivity(Intent.createChooser(send, "Compartir resultados"))
+            } catch (e: ActivityNotFoundException) {
+                toast("No hay ninguna app para compartir")
+            }
+        }
+
+        refreshButtons(false)
+        if (scanOff.isNotEmpty()) {
+            progress.text = "Hay un escaneo anterior con ${scanOff.size} datos."
+            if (scanOn.isNotEmpty()) showCandidates()
+        }
+
+        scannerOpen = true
+        AlertDialog.Builder(this)
+            .setTitle("Escáner de PIDs")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton("Cerrar", null)
+            .setOnDismissListener {
+                scanJob?.cancel()
+                scannerOpen = false
+            }
+            .show()
+    }
+
+    private fun chooseCandidate(c: PidScanner.Candidate, sourceText: TextView) {
+        val cmd = PidScanner.command(c.did)
+        AlertDialog.Builder(this)
+            .setTitle(cmd)
+            .setItems(arrayOf("Usar para el testigo de PRESIÓN DE ACEITE", "Añadir como PID personalizado")) { _, which ->
+                when (which) {
+                    0 -> {
+                        val src = c.toLampSource()
+                        src.save(prefs, "oil_pressure")
+                        oilPressureSource = src
+                        sourceText.text = "Presión de aceite en tiempo real: ${src.describe()}"
+                        toast("Testigo de presión configurado. Compruébalo parando y arrancando el motor.")
+                    }
+                    1 -> {
+                        val pid = CustomPid(
+                            name = "DID $cmd",
+                            header = "7E0",
+                            command = cmd,
+                            formula = ('A' + c.byteIndex).toString(),
+                            unit = ""
+                        )
+                        if (customPids.none { it.command == pid.command }) {
+                            customPids = customPids + pid
+                            CustomPidStore.save(this, customPids)
+                            buildGrid()
+                        }
+                        toast("Añadido a la pantalla")
+                    }
+                }
+            }
+            .show()
     }
 
     // ---------------------------------------------------------------- Códigos de avería
@@ -907,5 +1153,6 @@ class MainActivity : AppCompatActivity() {
 
         private const val MENU_CONSOLE = 1
         private const val MENU_ADD_PID = 2
+        private const val MENU_SCANNER = 3
     }
 }
