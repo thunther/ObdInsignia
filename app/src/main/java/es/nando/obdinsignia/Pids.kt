@@ -63,7 +63,7 @@ data class CustomPid(
 object CustomPidStore {
     private const val PREFS = "obd"
     private const val KEY = "custom_pids"
-    private const val KEY_DEFAULTS = "defaults_v4"
+    private const val KEY_DEFAULTS = "defaults_v5"
 
     /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
     private val OLD_DEFAULT_COMMANDS = setOf("22336A", "223039", "2220F2")
@@ -83,7 +83,7 @@ object CustomPidStore {
         // PIDs de la centralita GM/Opel. Datos de OBDb (https://github.com/OBDb, CC BY-SA 4.0),
         // tal como los usa OpenOBD (https://github.com/Garcy99/OpenOBD, licencia MIT).
         CustomPid("Presión aceite", "7E0", "222345", "A*0.04", "bar"),
-        CustomPid("Temp. aceite", "7E0", "22005C", "A-40", "°C"),
+        CustomPid("Temp. aceite", "7E0", "22005C", "A", "°C"),
         CustomPid("Vida del aceite", "7E0", "224DC0", "A*100/255", "%"),
         CustomPid("Hollín FAP (GM)", "7E0", "2218E4", "(A*256+B)*763/50000", "%"),
         CustomPid("Temp. FAP (GM)", "7E0", "2218DE", "(A*256+B)*0.019608-40", "°C"),
@@ -105,6 +105,8 @@ object CustomPidStore {
         val kept = saved.filter { it.command !in OLD_DEFAULT_COMMANDS }
             // Corrección: la temperatura de entrada del FAP con A*5-40 daba valores imposibles (655 °C al ralentí)
             .map { if (it.command == "223279" && it.formula == "A*5-40") it.copy(formula = "A-40") else it }
+            // Corrección: en el Insignia la temperatura de aceite GM viene directa en °C (con A-40 daba -20 °C en frío)
+            .map { if (it.command == "22005C" && it.formula == "A-40") it.copy(formula = "A") else it }
         val merged = kept + DEFAULTS.filter { d -> kept.none { it.command == d.command } }
         save(ctx, merged)
         prefs.edit().putBoolean(KEY_DEFAULTS, true).apply()

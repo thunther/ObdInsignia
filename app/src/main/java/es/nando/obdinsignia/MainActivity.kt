@@ -168,6 +168,10 @@ class MainActivity : AppCompatActivity() {
     /** Dónde ha colocado el usuario cada casilla: clave → "main" o "more" (si no, la posición por defecto) */
     @Volatile private var placements: Map<String, String> = emptyMap()
 
+    /** PIDs personalizados que este coche no da (N/D repetido): se ocultan y no se piden */
+    @Volatile private var unsupported: Set<String> = emptySet()
+    private val ndCounts = HashMap<String, Int>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Pantalla de inicio con el logo durante ~300 ms
         val splashStart = System.currentTimeMillis()
@@ -215,6 +219,9 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_VEHICLE, 3, "Ajustes del vehículo")
                 menu.add(0, MENU_MODULES, 4, "Módulos: ABS, airbag… (beta)")
                 menu.add(0, MENU_IMPORT, 5, "Importar / exportar PIDs")
+                if (unsupported.isNotEmpty()) {
+                    menu.add(0, MENU_SHOW_HIDDEN, 6, "Mostrar datos ocultos (${unsupported.size} sin respuesta)")
+                }
                 setOnMenuItemClickListener { item ->
                     when (item.itemId) {
                         MENU_CONSOLE -> showConsole()
@@ -223,6 +230,7 @@ class MainActivity : AppCompatActivity() {
                         MENU_VEHICLE -> showVehicleSettings()
                         MENU_MODULES -> showModules()
                         MENU_IMPORT -> showImportExport()
+                        MENU_SHOW_HIDDEN -> resetUnsupported()
                     }
                     true
                 }
@@ -244,6 +252,7 @@ class MainActivity : AppCompatActivity() {
         customPids = CustomPidStore.load(this)
         showMore = prefs.getBoolean("show_more", false)
         placements = loadPlacements()
+        unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
         buildGrid()
         ensureBluetooth { autoConnect() }
         checkForUpdates()
@@ -276,13 +285,49 @@ class MainActivity : AppCompatActivity() {
 
     private fun addTilesFor(main: Boolean) {
         for (c in customPids) {
-            if (!hiddenByVehicle(c) && isOnMain(c.key, c.primary) == main) addTile(c.key, c.name, c.unit, c)
+            if (!hiddenByVehicle(c) && !isUnsupported(c) && isOnMain(c.key, c.primary) == main) addTile(c.key, c.name, c.unit, c)
         }
         for (p in StandardPids.ALL) {
             if (isOnMain(p.key, p.primary) == main) addTile(p.key, p.label, p.unit, null)
         }
         if (isOnMain(KEY_VOLT, true) == main) addTile(KEY_VOLT, "Batería", "V", null)
         if (isOnMain(KEY_BOOST, false) == main) addTile(KEY_BOOST, "Turbo", "bar", null)
+    }
+
+    // ---------------------------------------------------------------- Datos que el coche no da
+
+    private fun pidId(c: CustomPid) = c.header + c.command
+
+    private fun isUnsupported(c: CustomPid) = pidId(c) in unsupported
+
+    /**
+     * Cuenta los N/D de cada PID. Solo cuenta si en esa vuelta el coche sí respondió a otros datos
+     * (así no se oculta todo cuando se quita el contacto). Tras [ND_TO_HIDE] seguidos se oculta.
+     */
+    private fun trackUnsupported(noData: List<CustomPid>, readings: Map<String, Double>) {
+        if (readings.isEmpty()) return
+        for (cmd in readings.keys) customPids.filter { it.command == cmd }.forEach { ndCounts.remove(pidId(it)) }
+        val newlyHidden = mutableListOf<CustomPid>()
+        for (c in noData) {
+            val n = (ndCounts[pidId(c)] ?: 0) + 1
+            ndCounts[pidId(c)] = n
+            if (n >= ND_TO_HIDE) newlyHidden.add(c)
+        }
+        if (newlyHidden.isEmpty()) return
+        unsupported = unsupported + newlyHidden.map { pidId(it) }
+        prefs.edit().putStringSet(KEY_UNSUPPORTED, HashSet(unsupported)).apply()
+        runOnUiThread {
+            buildGrid()
+            toast("Ocultados ${newlyHidden.size} datos que tu coche no da (Más ⋮ para verlos)")
+        }
+    }
+
+    private fun resetUnsupported() {
+        unsupported = emptySet()
+        ndCounts.clear()
+        prefs.edit().remove(KEY_UNSUPPORTED).apply()
+        buildGrid()
+        toast("Se vuelven a mostrar todos los datos")
     }
 
     // ---------------------------------------------------------------- Posición de las casillas
@@ -635,14 +680,16 @@ class MainActivity : AppCompatActivity() {
             }
 
             val readings = HashMap<String, Double>()
+            val noData = mutableListOf<CustomPid>()
             for (c in customPids) {
                 // Los de "Ver más" no se piden si están ocultos, salvo los que vigilan el FAP
                 if (!isVisible(c.key, c.primary) && c.command !in RegenMonitor.WATCHED) continue
-                if (hiddenByVehicle(c)) continue
+                if (hiddenByVehicle(c) || isUnsupported(c)) continue
                 var value: Double? = null
                 val text = try {
                     val bytes = conn.query(c.header, c.command)
                     if (bytes == null) {
+                        noData.add(c)
                         "N/D"
                     } else {
                         value = Formula(c.formula).eval(bytes)
@@ -656,6 +703,8 @@ class MainActivity : AppCompatActivity() {
                 show(c.key, text, colorForCustom(c, value))
                 value?.let { readings[c.command] = it }
             }
+
+            trackUnsupported(noData, readings)
 
             // Testigo de presión con el sensor GM, si responde (y no se eligió otro en el escáner)
             val oilBar = readings[OIL_PRESSURE_CMD]
@@ -1743,6 +1792,10 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_MODULES = 5
         private const val MENU_IMPORT = 6
         private const val PLACE_PREFIX = "place_"
+        private const val MENU_SHOW_HIDDEN = 7
+        private const val KEY_UNSUPPORTED = "unsupported_pids"
+        /** N/D seguidos (con el coche respondiendo a otros datos) para ocultar un PID */
+        private const val ND_TO_HIDE = 3
 
         /** Direcciones GMLAN de petición que se prueban (respuestas en +0x400) */
         private val GMLAN_REQUEST_IDS = 0x240..0x25F
