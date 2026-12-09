@@ -172,6 +172,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var unsupported: Set<String> = emptySet()
     private val ndCounts = HashMap<String, Int>()
 
+    /** Consola y escáner desbloqueados hasta cerrar la app */
+    private var advancedUnlocked = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Pantalla de inicio con el logo durante ~300 ms
         val splashStart = System.currentTimeMillis()
@@ -224,9 +227,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnMenuItemClickListener { item ->
                     when (item.itemId) {
-                        MENU_CONSOLE -> showConsole()
+                        MENU_CONSOLE -> withPassword { showConsole() }
                         MENU_ADD_PID -> showAddPidDialog()
-                        MENU_SCANNER -> showScanner()
+                        MENU_SCANNER -> withPassword { showScanner() }
                         MENU_VEHICLE -> showVehicleSettings()
                         MENU_MODULES -> showModules()
                         MENU_IMPORT -> showImportExport()
@@ -293,6 +296,45 @@ class MainActivity : AppCompatActivity() {
         if (isOnMain(KEY_VOLT, true) == main) addTile(KEY_VOLT, "Batería", "V", null)
         if (isOnMain(KEY_BOOST, false) == main) addTile(KEY_BOOST, "Turbo", "bar", null)
     }
+
+    // ---------------------------------------------------------------- Contraseña de funciones avanzadas
+
+    /** Pide la contraseña (una vez por sesión) antes de abrir la consola o el escáner. */
+    private fun withPassword(action: () -> Unit) {
+        if (advancedUnlocked) {
+            action()
+            return
+        }
+        val input = EditText(this).apply {
+            hint = "Contraseña"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Función avanzada")
+            .setMessage("Introduce la contraseña para continuar.")
+            .setView(box)
+            .setPositiveButton("Entrar") { _, _ ->
+                if (sha256("nando_OBD2:" + input.text.toString().trim()) == ADVANCED_PASSWORD_SHA256) {
+                    advancedUnlocked = true
+                    action()
+                } else {
+                    toast("Contraseña incorrecta")
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun sha256(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { String.format("%02x", it) }
 
     // ---------------------------------------------------------------- Datos que el coche no da
 
@@ -1796,6 +1838,10 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_UNSUPPORTED = "unsupported_pids"
         /** N/D seguidos (con el coche respondiendo a otros datos) para ocultar un PID */
         private const val ND_TO_HIDE = 3
+
+        /** Huella SHA-256 de la contraseña (no se guarda la contraseña en claro en el código) */
+        private const val ADVANCED_PASSWORD_SHA256 =
+            "031cac2955ef0a068685f3d6ec5ca8629b36cfe42953d531c9a869272faa495e"
 
         /** Direcciones GMLAN de petición que se prueban (respuestas en +0x400) */
         private val GMLAN_REQUEST_IDS = 0x240..0x25F
