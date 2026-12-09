@@ -180,6 +180,13 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var showCandidates = false
     private val candidateValues = HashMap<String, Double>()
 
+    // Datos de la caja CANbus de la pantalla (solo pantallas TopWay)
+    private var topWay: TopWayCar? = null
+    @Volatile private var car = TopWayCar.CarData()
+    /** El aviso de aceite viene del propio coche: manda sobre el resto de fuentes */
+    @Volatile private var oilFromCar = false
+    private lateinit var carBanner: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Pantalla de inicio con el logo durante ~300 ms
         val splashStart = System.currentTimeMillis()
@@ -213,6 +220,7 @@ class MainActivity : AppCompatActivity() {
         resetOilLamps()
         oilPressureSource = LampSource.load(prefs, "oil_pressure")
         regenBanner = findViewById(R.id.regenBanner)
+        carBanner = findViewById(R.id.carBanner)
         connectButton = findViewById(R.id.btnConnect)
 
         connectButton.setOnClickListener {
@@ -264,6 +272,7 @@ class MainActivity : AppCompatActivity() {
         candidates = CandidateStore.load(this)
         buildGrid()
         ensureBluetooth { autoConnect() }
+        startTopWay()
         checkForUpdates()
     }
 
@@ -273,6 +282,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        topWay?.stop()
         pollJob?.cancel()
         connection?.close()
         super.onDestroy()
@@ -320,6 +330,13 @@ class MainActivity : AppCompatActivity() {
         }
         if (isOnMain(KEY_VOLT, true) == main) addTile(KEY_VOLT, "Batería", "V", null)
         if (isOnMain(KEY_BOOST, false) == main) addTile(KEY_BOOST, "Turbo", "bar", null)
+
+        // Datos de la caja CANbus de la pantalla (solo si es una TopWay)
+        if (car.connected) {
+            for (t in carTiles()) {
+                if (isOnMain(t.key, t.mainByDefault) == main) addTile(t.key, t.label, t.unit, null)
+            }
+        }
     }
 
     // ---------------------------------------------------------------- Contraseña de funciones avanzadas
@@ -360,6 +377,92 @@ class MainActivity : AppCompatActivity() {
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { String.format("%02x", it) }
+
+    // ---------------------------------------------------------------- Caja CANbus de la pantalla (TopWay)
+
+    private data class CarTile(val key: String, val label: String, val unit: String, val mainByDefault: Boolean)
+
+    private fun carTiles() = listOf(
+        CarTile("car_temp", "Temp. exterior", "°C", true),
+        CarTile("car_fuel", "Combustible", car.fuelUnit, true),
+        CarTile("car_km", "Km totales", "km", false),
+        CarTile("car_cons", "Consumo instantáneo", car.instantConsumptionUnit, false),
+        CarTile("car_avg", "Consumo medio", car.avgConsumptionUnit, false)
+    )
+
+    private fun startTopWay() {
+        val tw = TopWayCar(this) { data -> runOnUiThread { applyCarData(data) } }
+        if (tw.start()) topWay = tw
+    }
+
+    private fun applyCarData(d: TopWayCar.CarData) {
+        val firstTime = d.connected && !car.connected
+        val unitsChanged = d.fuelUnit != car.fuelUnit ||
+            d.instantConsumptionUnit != car.instantConsumptionUnit || d.avgConsumptionUnit != car.avgConsumptionUnit
+        car = d
+        if (firstTime || unitsChanged) buildGrid()
+
+        // Testigo de aceite con el aviso del propio coche. Solo nos fiamos de él cuando lo hemos
+        // visto encenderse alguna vez (contacto puesto y motor parado): si la caja CANbus no
+        // informa del aceite, devolvería siempre "sin aviso" y daría un falso verde.
+        d.oilWarning?.let { warning ->
+            if (warning && !prefs.getBoolean("car_oil_seen", false)) {
+                prefs.edit().putBoolean("car_oil_seen", true).apply()
+            }
+            if (prefs.getBoolean("car_oil_seen", false)) {
+                oilFromCar = true
+                setLamp(lampOilPressure, "PRESIÓN ACEITE", if (warning) Lamp.ALERT else Lamp.OK)
+            }
+        }
+
+        fun f(v: Float?, decimals: Int) = fmt(v?.toDouble(), decimals)
+        show("car_temp", f(d.ambientTemp, 1), d.ambientTemp?.let { if (it <= 3f) COLOR_BLUE else Color.WHITE } ?: Color.WHITE)
+        show("car_fuel", f(d.fuel, 0))
+        show("car_km", f(d.totalKm, 0))
+        show("car_cons", f(d.instantConsumption, 1))
+        show("car_avg", f(d.avgConsumption, 1))
+
+        updateCarBanner(d)
+    }
+
+    /** Puertas abiertas y avisos del coche, en una franja encima de las casillas. */
+    private fun updateCarBanner(d: TopWayCar.CarData) {
+        val lines = mutableListOf<String>()
+        var serious = false
+
+        val doors = mutableListOf<String>()
+        if (d.doorFrontLeft == true) doors.add("conductor")
+        if (d.doorFrontRight == true) doors.add("acompañante")
+        if (d.doorRearLeft == true) doors.add("trasera izquierda")
+        if (d.doorRearRight == true) doors.add("trasera derecha")
+        if (d.boot == true) doors.add("maletero")
+        val moving = (d.speed ?: 0) > 5
+        if (doors.isNotEmpty()) {
+            lines.add("🚪 Abierto: " + doors.joinToString(", "))
+            if (moving) serious = true
+        }
+        if (moving && d.handbrake == true) {
+            lines.add("⚠ Freno de mano puesto en marcha")
+            serious = true
+        }
+        if ((d.speed ?: 0) > 15) {
+            if (d.driverBelt == false) { lines.add("⚠ Cinturón del conductor sin abrochar"); serious = true }
+            if (d.passengerBelt == false) lines.add("Cinturón del acompañante sin abrochar")
+        }
+        if (d.voltageWarning == true) { lines.add("⚠ Aviso de tensión de batería"); serious = true }
+        if (d.washerWarning == true) lines.add("Líquido limpiaparabrisas bajo")
+
+        if (lines.isEmpty()) {
+            carBanner.visibility = View.GONE
+        } else {
+            carBanner.text = lines.joinToString("\n")
+            carBanner.background = GradientDrawable().apply {
+                setColor(if (serious) COLOR_RED else COLOR_ORANGE)
+                cornerRadius = dp(10).toFloat()
+            }
+            carBanner.visibility = View.VISIBLE
+        }
+    }
 
     // ---------------------------------------------------------------- Candidatos
 
@@ -518,6 +621,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun defaultPlacement(key: String, custom: CustomPid?): Boolean = when {
         custom != null -> custom.primary
+        key.startsWith("car_") -> carTiles().firstOrNull { it.key == key }?.mainByDefault ?: false
         key == KEY_VOLT -> true
         key == KEY_BOOST -> false
         else -> StandardPids.ALL.firstOrNull { it.key == key }?.primary ?: true
@@ -851,7 +955,7 @@ class MainActivity : AppCompatActivity() {
                 lastOilCheck = System.currentTimeMillis()
             }
             // Presión de aceite en tiempo real, si se ha configurado con el escáner
-            oilPressureSource?.takeIf { oilSensorType != OilSensorType.PRESSURE }?.let { src ->
+            oilPressureSource?.takeIf { !oilFromCar && oilSensorType != OilSensorType.PRESSURE }?.let { src ->
                 val bytes = try { conn.query("7E0", src.command) } catch (e: ObdTimeoutException) { null }
                 val alert = bytes?.let { src.isAlert(it) }
                 if (alert != null) setLamp(lampOilPressure, "PRESIÓN ACEITE", if (alert) Lamp.ALERT else Lamp.OK)
@@ -929,7 +1033,7 @@ class MainActivity : AppCompatActivity() {
                 OilSensorType.SWITCH -> false
                 OilSensorType.AUTO -> oilPressureSource == null
             }
-            if (useBarSensor && oilBar != null) {
+            if (!oilFromCar && useBarSensor && oilBar != null) {
                 oilSensorOk = true
                 setLamp(lampOilPressure, "PRESIÓN ACEITE", if (oilBar < OIL_LOW_BAR) Lamp.ALERT else Lamp.OK)
             }
@@ -1367,7 +1471,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Testigos de aceite
 
     private fun resetOilLamps() {
-        setLamp(lampOilPressure, "PRESIÓN ACEITE", Lamp.UNKNOWN)
+        if (!oilFromCar) setLamp(lampOilPressure, "PRESIÓN ACEITE", Lamp.UNKNOWN)
         setLamp(lampOilLevel, "NIVEL ACEITE", Lamp.UNKNOWN)
     }
 
@@ -1402,7 +1506,7 @@ class MainActivity : AppCompatActivity() {
         val pending = try { Dtc.parse(conn.query(STD_HEADER, "07", 5000)) } catch (e: ObdTimeoutException) { null }
         if (stored == null && pending == null) return   // sin respuesta: se dejan como estaban
         val codes = (stored ?: emptyList()) + (pending ?: emptyList())
-        if (!hasRealtimeOilSource() && !oilSensorOk) {
+        if (!oilFromCar && !hasRealtimeOilSource() && !oilSensorOk) {
             setLamp(lampOilPressure, "PRESIÓN ACEITE",
                 if (codes.any { it in OIL_PRESSURE_CODES }) Lamp.ALERT else Lamp.OK)
         }
