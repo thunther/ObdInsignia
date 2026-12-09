@@ -63,7 +63,7 @@ data class CustomPid(
 object CustomPidStore {
     private const val PREFS = "obd"
     private const val KEY = "custom_pids"
-    private const val KEY_DEFAULTS = "defaults_v3"
+    private const val KEY_DEFAULTS = "defaults_v4"
 
     /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
     private val OLD_DEFAULT_COMMANDS = setOf("22336A", "223039", "2220F2")
@@ -76,7 +76,7 @@ object CustomPidStore {
         CustomPid("Saturación FAP", "7E0", "223275", "A", "%"),
         CustomPid("Regeneración activa", "7E0", "223274", "A*100/255", "%"),
         CustomPid("Km desde regeneración", "7E0", "223277", "A*65536+B*256+C", "km"),
-        CustomPid("Temp. entrada FAP", "7E0", "223279", "A*5-40", "°C"),
+        CustomPid("Temp. entrada FAP", "7E0", "223279", "A-40", "°C"),
         CustomPid("Km medios entre regen.", "7E0", "223278", "A*65536+B*256+C", "km"),
         CustomPid("Regen. interrumpidas", "7E0", "223047", "A*256+B", ""),
 
@@ -103,6 +103,8 @@ object CustomPidStore {
 
         // Al actualizar: quitamos los PIDs antiguos y añadimos los nuevos que no estén ya
         val kept = saved.filter { it.command !in OLD_DEFAULT_COMMANDS }
+            // Corrección: la temperatura de entrada del FAP con A*5-40 daba valores imposibles (655 °C al ralentí)
+            .map { if (it.command == "223279" && it.formula == "A*5-40") it.copy(formula = "A-40") else it }
         val merged = kept + DEFAULTS.filter { d -> kept.none { it.command == d.command } }
         save(ctx, merged)
         prefs.edit().putBoolean(KEY_DEFAULTS, true).apply()

@@ -25,3 +25,10 @@ Solo Bluetooth clásico (SPP). Los vLinker solo BLE no están soportados.
 - PIDs de la centralita Opel/GM (presión y temperatura de aceite, vida del aceite, FAP, regeneraciones, turbo): [OBDb](https://github.com/OBDb), licencia CC BY-SA 4.0, tal como los recoge [OpenOBD](https://github.com/Garcy99/OpenOBD) (licencia MIT).
 - Descripciones en español de los códigos de avería y su gravedad: [OpenOBD](https://github.com/Garcy99/OpenOBD) (licencia MIT).
 - Detalle de licencias en `THIRD_PARTY_NOTICES.md`.
+
+## Dos versiones
+- **github**: la que compila GitHub Actions y se actualiza sola desde Releases.
+  En el PC: *Build Variants* → `githubDebug`.
+- **play**: para Google Play, sin autoactualizador. Versión = fecha y hora de compilación.
+  En el PC: *Build → Generate Signed App Bundle* → variante `playRelease` → tu clave de Google.
+  La clave (`.jks`) nunca se sube a GitHub.

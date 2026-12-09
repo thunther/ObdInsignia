@@ -3,9 +3,10 @@ package es.nando.obdinsignia
 /**
  * Detecta las regeneraciones del FAP a partir de los PIDs que respondan en el coche.
  *
- * Señales que usa (la que esté disponible):
- *  - Estado de regeneración (223274) > 0
- *  - Temperatura de entrada del FAP (2218DE / 223279) por encima de [REGEN_TEMP_C]
+ * Señales que usa, por orden de fiabilidad:
+ *  - Estado de regeneración (223274) > 0. Si el coche lo da, MANDA: no se mira la temperatura.
+ *  - Si no hay estado: temperatura de entrada del FAP (2218DE / 223279) por encima de [REGEN_TEMP_C]
+ *    durante varias lecturas seguidas y con un valor creíble.
  *  - Contador de regeneraciones (2218E7) que sube
  * Para saber si terminó bien mira si se ha puesto a cero la distancia desde la última
  * regeneración (223807 / 223277) o si ha bajado mucho el hollín (2218E4 / 223275).
@@ -22,6 +23,7 @@ class RegenMonitor {
     private var sootAtStart: Double? = null
     private var quietLoops = 0
     private var engineOffLoops = 0
+    private var hotLoops = 0
 
     /** [v]: valores leídos en esta vuelta, por comando (ej. "2218DE" → 610.0). */
     fun update(v: Map<String, Double>): Event? {
@@ -35,7 +37,13 @@ class RegenMonitor {
         if (counter != null) lastCounter = counter
 
         val hasLiveSignal = status != null || temp != null
-        val signal = (status != null && status > 0) || (temp != null && temp >= REGEN_TEMP_C)
+        val tempHot = temp != null && temp >= REGEN_TEMP_C && temp <= MAX_CREDIBLE_TEMP_C
+        hotLoops = if (tempHot) hotLoops + 1 else 0
+        val signal = if (status != null) {
+            status > 0                                   // el estado del coche manda
+        } else {
+            hotLoops >= HOT_LOOPS_TO_START || (active && tempHot)
+        }
 
         // Sin estado ni temperatura solo podemos avisar del inicio, por el contador
         if (!hasLiveSignal) return if (counterUp) Event.STARTED else null
@@ -105,6 +113,10 @@ class RegenMonitor {
 
         const val REGEN_TEMP_C = 520.0
         const val QUIET_LOOPS_TO_END = 4
+        /** Lecturas seguidas por encima de [REGEN_TEMP_C] para dar por empezada una regeneración */
+        const val HOT_LOOPS_TO_START = 3
+        /** Por encima de esto la lectura no es creíble (fórmula equivocada) */
+        const val MAX_CREDIBLE_TEMP_C = 900.0
 
         fun soot(v: Map<String, Double>): Double? = v[SOOT_GM] ?: v[SOOT_TABLE]
         fun km(v: Map<String, Double>): Double? = v[KM_GM] ?: v[KM_TABLE]

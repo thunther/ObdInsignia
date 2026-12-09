@@ -165,6 +165,9 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile private var showMore = false
 
+    /** Dónde ha colocado el usuario cada casilla: clave → "main" o "more" (si no, la posición por defecto) */
+    @Volatile private var placements: Map<String, String> = emptyMap()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Pantalla de inicio con el logo durante ~300 ms
         val splashStart = System.currentTimeMillis()
@@ -240,6 +243,7 @@ class MainActivity : AppCompatActivity() {
         statusView.text = "Desconectado · v${BuildConfig.VERSION_NAME}"
         customPids = CustomPidStore.load(this)
         showMore = prefs.getBoolean("show_more", false)
+        placements = loadPlacements()
         buildGrid()
         ensureBluetooth { autoConnect() }
         checkForUpdates()
@@ -264,20 +268,70 @@ class MainActivity : AppCompatActivity() {
         grid.columnCount =
             if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
 
-        // Principal: datos del FAP (y demás PIDs personalizados), refrigerante y batería
-        for (c in customPids.filter { it.primary && !hiddenByVehicle(it) }) addTile(c.key, c.name, c.unit, c)
-        for (p in StandardPids.ALL.filter { it.primary }) addTile(p.key, p.label, p.unit, null)
-        addTile(KEY_VOLT, "Batería", "V", null)
-
+        // Pantalla principal y "Ver más", según la posición por defecto o la que eligió el usuario
+        addTilesFor(main = true)
         addShowMoreButton()
+        if (showMore) addTilesFor(main = false)
+    }
 
-        // "Ver más": km medios entre regeneraciones, regeneraciones interrumpidas,
-        // RPM, carga, aire de admisión y turbo
-        if (showMore) {
-            for (c in customPids.filter { !it.primary && !hiddenByVehicle(it) }) addTile(c.key, c.name, c.unit, c)
-            for (p in StandardPids.ALL.filter { !it.primary }) addTile(p.key, p.label, p.unit, null)
-            addTile(KEY_BOOST, "Turbo", "bar", null)
+    private fun addTilesFor(main: Boolean) {
+        for (c in customPids) {
+            if (!hiddenByVehicle(c) && isOnMain(c.key, c.primary) == main) addTile(c.key, c.name, c.unit, c)
         }
+        for (p in StandardPids.ALL) {
+            if (isOnMain(p.key, p.primary) == main) addTile(p.key, p.label, p.unit, null)
+        }
+        if (isOnMain(KEY_VOLT, true) == main) addTile(KEY_VOLT, "Batería", "V", null)
+        if (isOnMain(KEY_BOOST, false) == main) addTile(KEY_BOOST, "Turbo", "bar", null)
+    }
+
+    // ---------------------------------------------------------------- Posición de las casillas
+
+    private fun defaultPlacement(key: String, custom: CustomPid?): Boolean = when {
+        custom != null -> custom.primary
+        key == KEY_VOLT -> true
+        key == KEY_BOOST -> false
+        else -> StandardPids.ALL.firstOrNull { it.key == key }?.primary ?: true
+    }
+
+    private fun loadPlacements(): Map<String, String> =
+        prefs.all.filterKeys { it.startsWith(PLACE_PREFIX) }
+            .mapNotNull { (k, v) -> (v as? String)?.let { k.removePrefix(PLACE_PREFIX) to it } }
+            .toMap()
+
+    /** ¿Va en la pantalla principal? [default] = posición de fábrica. */
+    private fun isOnMain(key: String, default: Boolean): Boolean =
+        when (placements[key]) {
+            "main" -> true
+            "more" -> false
+            else -> default
+        }
+
+    /** Se pide al coche si está a la vista. */
+    private fun isVisible(key: String, default: Boolean) = showMore || isOnMain(key, default)
+
+    private fun moveTile(key: String, toMain: Boolean) {
+        val place = if (toMain) "main" else "more"
+        prefs.edit().putString(PLACE_PREFIX + key, place).apply()
+        placements = placements + (key to place)
+        buildGrid()
+        toast(if (toMain) "Movido a la pantalla principal" else "Movido a «Ver más»")
+    }
+
+    /** Pulsación larga en una casilla: mover entre secciones (y borrar si es un PID personalizado). */
+    private fun showTileMenu(key: String, label: String, defaultMain: Boolean, custom: CustomPid?) {
+        val onMain = isOnMain(key, defaultMain)
+        val options = mutableListOf(if (onMain) "Mover a «Ver más»" else "Mover a la pantalla principal")
+        if (custom != null) options.add("Borrar")
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setItems(options.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> moveTile(key, !onMain)
+                    1 -> custom?.let { confirmDelete(it) }
+                }
+            }
+            .show()
     }
 
     private fun addShowMoreButton() {
@@ -304,8 +358,9 @@ class MainActivity : AppCompatActivity() {
     private fun addTile(key: String, label: String, unit: String, custom: CustomPid?) {
         val tile = Tile(label, unit, values[key] ?: "--", custom != null)
         tile.valueView.setTextColor(colors[key] ?: Color.WHITE)
-        if (custom != null) {
-            tile.root.setOnLongClickListener { confirmDelete(custom); true }
+        tile.root.setOnLongClickListener {
+            showTileMenu(key, label, defaultPlacement(key, custom), custom)
+            true
         }
         val lp = GridLayout.LayoutParams(
             GridLayout.spec(GridLayout.UNDEFINED),
@@ -563,19 +618,17 @@ class MainActivity : AppCompatActivity() {
                 if (alert != null) setLamp(lampOilPressure, "PRESIÓN ACEITE", if (alert) Lamp.ALERT else Lamp.OK)
             }
 
-            // Datos principales
-            for (p in StandardPids.ALL.filter { it.primary }) {
+            // Datos estándar: solo los que están a la vista, así el resto se refresca antes
+            for (p in StandardPids.ALL) {
+                if (!isVisible(p.key, p.primary)) continue
                 val v = readNumber(conn, p.command, p.calc)
                 show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
             }
-            val volts = conn.readVoltage()
-            show(KEY_VOLT, fmt(volts, 1), colorFor(KEY_VOLT, volts))
-
-            // "Ver más": solo se piden si están a la vista, así el resto se refresca antes
-            if (showMore) {
-                for (p in StandardPids.ALL.filter { !it.primary }) {
-                    show(p.key, fmt(readNumber(conn, p.command, p.calc), p.decimals))
-                }
+            if (isVisible(KEY_VOLT, true)) {
+                val volts = conn.readVoltage()
+                show(KEY_VOLT, fmt(volts, 1), colorFor(KEY_VOLT, volts))
+            }
+            if (isVisible(KEY_BOOST, false)) {
                 // Presión del turbo = presión absoluta del colector (MAP) - presión atmosférica
                 val mapKpa = readNumber(conn, "010B") { it.getOrNull(0)?.toDouble() }
                 show(KEY_BOOST, fmt(mapKpa?.let { (it - baroKpa) / 100.0 }, 2))
@@ -584,7 +637,7 @@ class MainActivity : AppCompatActivity() {
             val readings = HashMap<String, Double>()
             for (c in customPids) {
                 // Los de "Ver más" no se piden si están ocultos, salvo los que vigilan el FAP
-                if (!c.primary && !showMore && c.command !in RegenMonitor.WATCHED) continue
+                if (!isVisible(c.key, c.primary) && c.command !in RegenMonitor.WATCHED) continue
                 if (hiddenByVehicle(c)) continue
                 var value: Double? = null
                 val text = try {
@@ -1530,6 +1583,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Actualizaciones
 
     private fun checkForUpdates() {
+        if (!BuildConfig.SELF_UPDATE) return   // versión Google Play: se actualiza desde la tienda
         lifecycleScope.launch(Dispatchers.IO) {
             val info = try {
                 Updater.check()
@@ -1688,6 +1742,7 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_VEHICLE = 4
         private const val MENU_MODULES = 5
         private const val MENU_IMPORT = 6
+        private const val PLACE_PREFIX = "place_"
 
         /** Direcciones GMLAN de petición que se prueban (respuestas en +0x400) */
         private val GMLAN_REQUEST_IDS = 0x240..0x25F
