@@ -175,6 +175,11 @@ class MainActivity : AppCompatActivity() {
     /** Consola y escáner desbloqueados hasta cerrar la app */
     private var advancedUnlocked = false
 
+    // Sección "Candidatos" (con contraseña): datos del escáner por identificar
+    @Volatile private var candidates: List<CustomPid> = emptyList()
+    @Volatile private var showCandidates = false
+    private val candidateValues = HashMap<String, Double>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Pantalla de inicio con el logo durante ~300 ms
         val splashStart = System.currentTimeMillis()
@@ -256,6 +261,7 @@ class MainActivity : AppCompatActivity() {
         showMore = prefs.getBoolean("show_more", false)
         placements = loadPlacements()
         unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
+        candidates = CandidateStore.load(this)
         buildGrid()
         ensureBluetooth { autoConnect() }
         checkForUpdates()
@@ -284,6 +290,25 @@ class MainActivity : AppCompatActivity() {
         addTilesFor(main = true)
         addShowMoreButton()
         if (showMore) addTilesFor(main = false)
+
+        // Candidatos (con contraseña)
+        addFullWidthButton(if (showCandidates) "Ocultar candidatos ▲" else "Candidatos 🔒 ▼") {
+            if (showCandidates) {
+                showCandidates = false
+                buildGrid()
+            } else {
+                withPassword {
+                    showCandidates = true
+                    buildGrid()
+                }
+            }
+        }
+        if (showCandidates) {
+            for (c in candidates) {
+                val detail = "${c.command} · ${c.formula}" + if (c.unit.isNotBlank()) " · ${c.unit}" else ""
+                addTile(CandidateStore.key(c), c.name, detail, c) { showCandidateMenu(c) }
+            }
+        }
     }
 
     private fun addTilesFor(main: Boolean) {
@@ -335,6 +360,123 @@ class MainActivity : AppCompatActivity() {
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { String.format("%02x", it) }
+
+    // ---------------------------------------------------------------- Candidatos
+
+    private fun saveCandidates(list: List<CustomPid>) {
+        candidates = list
+        CandidateStore.save(this, list)
+        buildGrid()
+    }
+
+    private fun addToCandidates(c: CustomPid): Boolean {
+        if (candidates.any { it.command == c.command && it.formula == c.formula }) return false
+        saveCandidates(candidates + c)
+        return true
+    }
+
+    private fun showCandidateMenu(c: CustomPid) {
+        val options = mutableListOf("Ponerle nombre", "Pasar a mis PIDs")
+        val bit = CandidateStore.bitOf(c)
+        if (bit != null) options.add("Usar para el testigo de PRESIÓN DE ACEITE")
+        options.add("Quitar de candidatos")
+        AlertDialog.Builder(this)
+            .setTitle("${c.name} · ${c.command} ${c.formula}")
+            .setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "Ponerle nombre" -> editCandidate(c, moveToPids = false)
+                    "Pasar a mis PIDs" -> editCandidate(c, moveToPids = true)
+                    "Usar para el testigo de PRESIÓN DE ACEITE" -> if (bit != null) useCandidateForOil(c, bit)
+                    "Quitar de candidatos" -> saveCandidates(candidates - c)
+                }
+            }
+            .show()
+    }
+
+    /** Nombre, fórmula y unidad; opcionalmente lo pasa a los PIDs personalizados. */
+    private fun editCandidate(c: CustomPid, moveToPids: Boolean) {
+        val name = EditText(this).apply {
+            hint = "Nombre (ej. Manocontacto aceite)"
+            setText(if (c.name == "Candidato") "" else c.name)
+            isSingleLine = true
+        }
+        val formula = EditText(this).apply {
+            hint = "Fórmula"
+            setText(c.formula)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+        val unit = EditText(this).apply {
+            hint = "Unidad (opcional)"
+            setText(c.unit)
+            isSingleLine = true
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(makeText("${c.header} · ${c.command}", 13f, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.START })
+            addView(name)
+            addView(formula)
+            addView(unit)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (moveToPids) "Pasar a mis PIDs" else "Ponerle nombre")
+            .setView(box)
+            .setPositiveButton("Guardar", null)
+            .setNegativeButton("Cancelar", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val updated = c.copy(
+                    name = name.text.toString().trim().ifEmpty { "Candidato" },
+                    formula = formula.text.toString().trim().uppercase(),
+                    unit = unit.text.toString().trim()
+                )
+                val error = updated.validate()
+                if (error != null) {
+                    toast(error)
+                    return@setOnClickListener
+                }
+                if (moveToPids) {
+                    if (customPids.none { it.header == updated.header && it.command == updated.command && it.formula == updated.formula }) {
+                        customPids = customPids + updated
+                        CustomPidStore.save(this, customPids)
+                    }
+                    saveCandidates(candidates - c)
+                    toast("«${updated.name}» añadido a tus PIDs")
+                } else {
+                    saveCandidates(candidates.map { if (it == c) updated else it })
+                }
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    /** El usuario indica qué valor del bit significa "sin presión" (el del motor parado). */
+    private fun useCandidateForOil(c: CustomPid, bit: Pair<Int, Int>) {
+        val (byteIndex, bitNumber) = bit
+        val mask = 1 shl bitNumber
+        val current = synchronized(candidateValues) { candidateValues[CandidateStore.key(c)] }
+        val hint = current?.let { "\n\nAhora mismo vale ${it.toInt()}." } ?: ""
+        AlertDialog.Builder(this)
+            .setTitle("Testigo de presión de aceite")
+            .setMessage("¿Qué valor indica SIN presión? Es el que tiene con el contacto puesto y el motor parado.$hint")
+            .setItems(arrayOf("Sin presión = 1", "Sin presión = 0")) { _, which ->
+                val src = LampSource(c.command, byteIndex, mask, if (which == 0) mask else 0)
+                src.save(prefs, "oil_pressure")
+                oilPressureSource = src
+                if (oilSensorType == OilSensorType.PRESSURE) {
+                    oilSensorType = OilSensorType.SWITCH
+                    prefs.edit().putString("oil_sensor_type", oilSensorType.name).apply()
+                }
+                lampStates.remove(lampOilPressure)
+                buildGrid()
+                toast("Testigo de presión configurado con ${c.command} bit $bitNumber")
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
 
     // ---------------------------------------------------------------- Datos que el coche no da
 
@@ -422,13 +564,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun addShowMoreButton() {
+        addFullWidthButton(if (showMore) "Ver menos ▲" else "Ver más ▼") {
+            showMore = !showMore
+            prefs.edit().putBoolean("show_more", showMore).apply()
+            buildGrid()
+        }
+    }
+
+    private fun addFullWidthButton(label: String, onClick: () -> Unit) {
         val button = Button(this).apply {
-            text = if (showMore) "Ver menos ▲" else "Ver más ▼"
-            setOnClickListener {
-                showMore = !showMore
-                prefs.edit().putBoolean("show_more", showMore).apply()
-                buildGrid()
-            }
+            text = label
+            setOnClickListener { onClick() }
         }
         val lp = GridLayout.LayoutParams(
             GridLayout.spec(GridLayout.UNDEFINED),
@@ -442,11 +588,17 @@ class MainActivity : AppCompatActivity() {
         grid.addView(button, lp)
     }
 
-    private fun addTile(key: String, label: String, unit: String, custom: CustomPid?) {
+    private fun addTile(
+        key: String,
+        label: String,
+        unit: String,
+        custom: CustomPid?,
+        onLongPress: (() -> Unit)? = null
+    ) {
         val tile = Tile(label, unit, values[key] ?: "--", custom != null)
         tile.valueView.setTextColor(colors[key] ?: Color.WHITE)
         tile.root.setOnLongClickListener {
-            showTileMenu(key, label, defaultPlacement(key, custom), custom)
+            if (onLongPress != null) onLongPress() else showTileMenu(key, label, defaultPlacement(key, custom), custom)
             true
         }
         val lp = GridLayout.LayoutParams(
@@ -747,6 +899,28 @@ class MainActivity : AppCompatActivity() {
             }
 
             trackUnsupported(noData, readings)
+
+            // Candidatos: solo mientras su sección está abierta
+            if (showCandidates) {
+                for (c in candidates) {
+                    val key = CandidateStore.key(c)
+                    val text = try {
+                        val bytes = conn.query(c.header, c.command)
+                        if (bytes == null) {
+                            "N/D"
+                        } else {
+                            val v = Formula(c.formula).eval(bytes)
+                            synchronized(candidateValues) { candidateValues[key] = v }
+                            fmtAuto(v)
+                        }
+                    } catch (e: ObdTimeoutException) {
+                        "T/O"
+                    } catch (e: IllegalArgumentException) {
+                        "ERR"
+                    }
+                    show(key, text)
+                }
+            }
 
             // Testigo de presión con el sensor GM, si responde (y no se eligió otro en el escáner)
             val oilBar = readings[OIL_PRESSURE_CMD]
@@ -1312,6 +1486,20 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.START
                 setPadding(0, dp(8), 0, dp(4))
             })
+            results.addView(Button(this).apply {
+                text = "Añadir todos a Candidatos"
+                setOnClickListener {
+                    var added = 0
+                    for (cand in list.take(30)) {
+                        val pid = CustomPid(
+                            "Candidato", "7E0", PidScanner.command(cand.did),
+                            "{${'A' + cand.byteIndex}:${Integer.numberOfTrailingZeros(cand.mask)}}", ""
+                        )
+                        if (addToCandidates(pid)) added++
+                    }
+                    toast("Añadidos $added a Candidatos")
+                }
+            })
             for (c in list.take(30)) {
                 val label = String.format(
                     "%s · byte %c · bit %d:  %02X → %02X",
@@ -1430,7 +1618,7 @@ class MainActivity : AppCompatActivity() {
         val cmd = PidScanner.command(c.did)
         AlertDialog.Builder(this)
             .setTitle(cmd)
-            .setItems(arrayOf("Usar para el testigo de PRESIÓN DE ACEITE", "Añadir como PID personalizado")) { _, which ->
+            .setItems(arrayOf("Usar para el testigo de PRESIÓN DE ACEITE", "Añadir como PID personalizado", "Añadir a Candidatos")) { _, which ->
                 when (which) {
                     0 -> {
                         val src = c.toLampSource()
@@ -1453,6 +1641,13 @@ class MainActivity : AppCompatActivity() {
                             buildGrid()
                         }
                         toast("Añadido a la pantalla")
+                    }
+                    2 -> {
+                        val cand = CustomPid(
+                            "Candidato", "7E0", cmd,
+                            "{${'A' + c.byteIndex}:${Integer.numberOfTrailingZeros(c.mask)}}", ""
+                        )
+                        toast(if (addToCandidates(cand)) "Añadido a Candidatos" else "Ya estaba en Candidatos")
                     }
                 }
             }
