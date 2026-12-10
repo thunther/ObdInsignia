@@ -30,7 +30,7 @@ class TwCanBus(private val onMessage: (id: Int, data: IntArray) -> Unit) {
         return try {
             val cls = Class.forName("android.tw.john.TWUtil")
             val obj = cls.getConstructor().newInstance()
-            val ids = (IDS_FROM..IDS_TO).map { it.toShort() } + (EXTRA_FROM..EXTRA_TO).map { it.toShort() }
+            val ids = IDS.map { it.toShort() }
             val openResult = cls.getMethod("open", ShortArray::class.java).invoke(obj, ids.toShortArray())
             cls.getMethod("start").invoke(obj)
             cls.getMethod("addHandler", String::class.java, Handler::class.java).invoke(obj, TAG, handler)
@@ -73,9 +73,12 @@ class TwCanBus(private val onMessage: (id: Int, data: IntArray) -> Unit) {
 
     companion object {
         private const val TAG = "nando_obd2"
-        private const val IDS_FROM = 0x0500
-        private const val IDS_TO = 0x05FF
-        private const val EXTRA_FROM = 0x8500
-        private const val EXTRA_TO = 0x850F
+        /**
+         * Mensajes que se piden: los mismos que usa el launcher de la pantalla
+         * (0x501 Opel/GM, 0x505 puertas, 0x506 volante, 0x507/0x50E/0x8507 radar,
+         * 0x508 temperatura, 0x50B velocidad, 0x50C tensión).
+         * Pedir muchos de golpe hacía que la app se cerrara.
+         */
+        private val IDS = listOf(0x0501, 0x0505, 0x0506, 0x0507, 0x0508, 0x050B, 0x050C, 0x050E, 0x8507)
     }
 }

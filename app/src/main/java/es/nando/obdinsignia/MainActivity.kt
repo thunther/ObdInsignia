@@ -195,6 +195,7 @@ class MainActivity : AppCompatActivity() {
     private val canTime = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashReporter()
         // Pantalla de inicio con el logo durante ~300 ms
         val splashStart = System.currentTimeMillis()
         installSplashScreen().setKeepOnScreenCondition {
@@ -282,7 +283,9 @@ class MainActivity : AppCompatActivity() {
         buildGrid()
         ensureBluetooth { autoConnect() }
         startTopWay()
+        showLastCrashIfAny()
         checkForUpdates()
+        startPeriodicUpdateCheck()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -405,9 +408,14 @@ class MainActivity : AppCompatActivity() {
         tw.start()
         topWay = tw   // se guarda aunque no conecte, para el diagnóstico
 
+        // El acceso directo al bus (TWUtil) solo se arranca al abrir "Registro CAN de la pantalla"
+    }
+
+    private fun ensureCanStarted() {
+        if (twCan != null) return
         val can = TwCanBus { id, data -> onCanMessage(id, data) }
-        can.start()
         twCan = can
+        can.start()
     }
 
     /** Guarda el último valor de cada mensaje y un historial de cambios (para identificar bits). */
@@ -498,6 +506,57 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- Registro de errores
+
+    /** Si la app se cierra por un error, lo guarda para enseñarlo la próxima vez que se abra. */
+    private fun installCrashReporter() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        if (previous is CrashSaver) return
+        Thread.setDefaultUncaughtExceptionHandler(CrashSaver(java.io.File(filesDir, CRASH_FILE), previous))
+    }
+
+    private class CrashSaver(
+        private val file: java.io.File,
+        private val previous: Thread.UncaughtExceptionHandler?
+    ) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(t: Thread, e: Throwable) {
+            try {
+                val sw = java.io.StringWriter()
+                e.printStackTrace(java.io.PrintWriter(sw))
+                file.writeText(
+                    "nando_OBD2 v${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} · " +
+                        "${Build.MANUFACTURER} ${Build.MODEL}\nHilo: ${t.name}\n\n$sw"
+                )
+            } catch (ignored: Throwable) {
+            }
+            previous?.uncaughtException(t, e)
+        }
+    }
+
+    private fun showLastCrashIfAny() {
+        val file = java.io.File(filesDir, CRASH_FILE)
+        if (!file.exists()) return
+        val report = try { file.readText() } catch (e: Exception) { return }
+        file.delete()
+        AlertDialog.Builder(this)
+            .setTitle("La app se cerró por un error")
+            .setMessage("La última vez nando_OBD2 se cerró inesperadamente. Comparte el informe para poder arreglarlo.\n\n" + report.take(600))
+            .setPositiveButton("Compartir") { _, _ ->
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "nando_OBD2 · informe de error")
+                    putExtra(Intent.EXTRA_TEXT, report)
+                }
+                try {
+                    startActivity(Intent.createChooser(send, "Compartir informe"))
+                } catch (e: ActivityNotFoundException) {
+                    toast("No hay ninguna app para compartir")
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
     // ---------------------------------------------------------------- Registro CAN de la pantalla
 
     private fun canStatusText(): String {
@@ -531,6 +590,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showCanLog() {
+        ensureCanStarted()
         val text = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
@@ -2078,15 +2138,44 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- Actualizaciones
 
+    /** Última comprobación de actualizaciones (para no preguntar a GitHub demasiado a menudo) */
+    private var lastUpdateCheck = 0L
+    private var updateDialogShown = false
+
+    /**
+     * En las pantallas del coche la app casi nunca se cierra, así que además de al arrancar
+     * se comprueba al volver a la app (como mucho cada 30 min) y cada 6 h si sigue abierta.
+     */
+    override fun onResume() {
+        super.onResume()
+        if (lastUpdateCheck != 0L && System.currentTimeMillis() - lastUpdateCheck > UPDATE_RECHECK_MS) checkForUpdates()
+    }
+
+    private fun startPeriodicUpdateCheck() {
+        lifecycleScope.launch {
+            while (isActive) {
+                delay(UPDATE_PERIODIC_MS)
+                checkForUpdates()
+            }
+        }
+    }
+
     private fun checkForUpdates() {
         if (!BuildConfig.SELF_UPDATE) return   // versión Google Play: se actualiza desde la tienda
+        if (updateDialogShown) return
+        lastUpdateCheck = System.currentTimeMillis()
         lifecycleScope.launch(Dispatchers.IO) {
             val info = try {
                 Updater.check()
             } catch (e: Exception) {
                 null // sin internet o GitHub no responde: se ignora
             }
-            if (info != null) withContext(Dispatchers.Main) { askToUpdate(info) }
+            if (info != null) withContext(Dispatchers.Main) {
+                if (!updateDialogShown) {
+                    updateDialogShown = true
+                    askToUpdate(info)
+                }
+            }
         }
     }
 
@@ -2098,6 +2187,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage("Tienes la v${BuildConfig.VERSION_NAME} y hay una nueva: ${info.tag}.$notes\n\n¿Quieres descargarla e instalarla ahora?")
             .setPositiveButton("Actualizar") { _, _ -> downloadUpdate(info) }
             .setNegativeButton("Ahora no", null)
+            .setOnDismissListener { updateDialogShown = false }
             .show()
     }
 
@@ -2241,6 +2331,9 @@ class MainActivity : AppCompatActivity() {
         private const val PLACE_PREFIX = "place_"
         private const val MENU_SHOW_HIDDEN = 7
         private const val MENU_CAN_LOG = 8
+        private const val CRASH_FILE = "last_crash.txt"
+        private const val UPDATE_RECHECK_MS = 30 * 60 * 1000L
+        private const val UPDATE_PERIODIC_MS = 6 * 60 * 60 * 1000L
         private const val KEY_UNSUPPORTED = "unsupported_pids"
         /** N/D seguidos (con el coche respondiendo a otros datos) para ocultar un PID */
         private const val ND_TO_HIDE = 3
