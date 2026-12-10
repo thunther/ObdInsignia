@@ -47,6 +47,19 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
     )
 
     @Volatile private var data = CarData()
+
+    // Diagnóstico (se ve en "Registro CAN de la pantalla")
+    @Volatile var bindOk = false
+        private set
+    @Volatile var serviceConnected = false
+        private set
+    @Volatile var callbackCount = 0
+        private set
+    @Volatile var lastCallbackCode = 0
+        private set
+    @Volatile var lastError: String? = null
+        private set
+    val snapshot: CarData get() = data
     @Volatile private var remote: IBinder? = null
     private var bound = false
     private var thread: HandlerThread? = null
@@ -65,6 +78,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
         } catch (e: Exception) {
             false
         }
+        bindOk = bound
         if (!bound) return false
         thread = HandlerThread("topway").also { it.start() }
         handler = Handler(thread!!.looper)
@@ -83,6 +97,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             remote = service
+            serviceConnected = true
             update { it.copy(connected = true) }
             handler?.post {
                 val r = remote ?: return@post
@@ -91,6 +106,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
                     call(r, TX_REQUEST_DATA) { }.recycle()
                 } catch (e: Exception) {
                     // algunas versiones no admiten avisos: nos quedamos con las consultas periódicas
+                    lastError = "registro de avisos: ${e.javaClass.simpleName}: ${e.message}"
                 }
                 pollLoop()
             }
@@ -98,6 +114,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
 
         override fun onServiceDisconnected(name: ComponentName?) {
             remote = null
+            serviceConnected = false
             update { CarData(connected = false) }
         }
     }
@@ -128,6 +145,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
             }
         } catch (e: Exception) {
             // servicio ocupado o reiniciándose: se reintenta en la siguiente vuelta
+            lastError = "consulta: ${e.javaClass.simpleName}: ${e.message}"
         }
         handler?.postDelayed({ pollLoop() }, POLL_MS)
     }
@@ -173,6 +191,8 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
                 reply?.writeString(CALLBACK_DESCRIPTOR)
                 return true
             }
+            callbackCount++
+            lastCallbackCode = code
             try {
                 d.enforceInterface(CALLBACK_DESCRIPTOR)
                 fun flag() = d.readInt() != 0
