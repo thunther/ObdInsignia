@@ -181,21 +181,44 @@ class MainActivity : AppCompatActivity() {
     private val candidateValues = HashMap<String, Double>()
 
     // Datos de la caja CANbus de la pantalla (solo pantallas TopWay)
-    private var topWay: TopWayCar? = null
     @Volatile private var car = TopWayCar.CarData()
     /** El aviso de aceite viene del propio coche: manda sobre el resto de fuentes */
     @Volatile private var oilFromCar = false
     private lateinit var carBanner: TextView
 
-    // Mensajes de la caja CANbus por TWUtil (diagnóstico)
-    private var twCan: TwCanBus? = null
-    private val canLast = LinkedHashMap<Int, IntArray>()
-    private val canCounts = HashMap<Int, Int>()
-    private val canChanges = ArrayDeque<String>()
-    private val canTime = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+    // Caja CANbus de la pantalla: se ejecuta en el proceso aparte ":canbus" (CanBusService)
+    private var canbusRunning = false
+    @Volatile private var canStatus = "Esperando datos…"
+    @Volatile private var canHistory = ""
+    private val canbusConnection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName?, service: android.os.IBinder?) {}
+        override fun onServiceDisconnected(name: android.content.ComponentName?) {
+            // el proceso ":canbus" se ha caído: la app sigue funcionando sin esos datos
+            runOnUiThread {
+                clearCarData()
+                toast("El módulo CANbus de la pantalla se ha detenido")
+            }
+        }
+    }
+    private val canbusReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            try {
+                when (intent.action) {
+                    CanBusService.ACTION_CAR_DATA ->
+                        intent.extras?.let { applyCarData(TopWayCar.CarData.fromBundle(it)) }
+                    CanBusService.ACTION_CAN_STATUS -> {
+                        canStatus = intent.getStringExtra(CanBusService.EXTRA_STATUS).orEmpty()
+                        canHistory = intent.getStringExtra(CanBusService.EXTRA_HISTORY).orEmpty()
+                    }
+                }
+            } catch (e: Exception) {
+                // dato inesperado: se ignora para no cerrar la app
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installCrashReporter()
+        CrashReports.install(this, "principal")
         // Pantalla de inicio con el logo durante ~300 ms
         val splashStart = System.currentTimeMillis()
         installSplashScreen().setKeepOnScreenCondition {
@@ -243,7 +266,9 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_VEHICLE, 3, "Ajustes del vehículo")
                 menu.add(0, MENU_MODULES, 4, "Módulos: ABS, airbag… (beta)")
                 menu.add(0, MENU_IMPORT, 5, "Importar / exportar PIDs")
-                menu.add(0, MENU_CAN_LOG, 8, "Registro CAN de la pantalla")
+                menu.add(0, MENU_CANBUS, 9,
+                    "Datos de la pantalla (CANbus): " + if (prefs.getBoolean(KEY_CANBUS, false)) "ACTIVADO" else "desactivado")
+                if (prefs.getBoolean(KEY_CANBUS, false)) menu.add(0, MENU_CAN_LOG, 10, "Registro CAN de la pantalla")
                 if (unsupported.isNotEmpty()) {
                     menu.add(0, MENU_SHOW_HIDDEN, 6, "Mostrar datos ocultos (${unsupported.size} sin respuesta)")
                 }
@@ -256,6 +281,7 @@ class MainActivity : AppCompatActivity() {
                         MENU_MODULES -> showModules()
                         MENU_IMPORT -> showImportExport()
                         MENU_CAN_LOG -> withPassword { showCanLog() }
+                        MENU_CANBUS -> toggleCanbus()
                         MENU_SHOW_HIDDEN -> resetUnsupported()
                     }
                     true
@@ -275,6 +301,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         statusView.text = "Desconectado · v${BuildConfig.VERSION_NAME}"
+
+        // Modo seguro: si la app se cerró la vez anterior, no se conecta a nada y enseña el informe
+        val lastCrash = CrashReports.read(this)
+        if (lastCrash != null) {
+            showCrashReport(lastCrash)
+            return
+        }
         customPids = CustomPidStore.load(this)
         showMore = prefs.getBoolean("show_more", false)
         placements = loadPlacements()
@@ -282,8 +315,7 @@ class MainActivity : AppCompatActivity() {
         candidates = CandidateStore.load(this)
         buildGrid()
         ensureBluetooth { autoConnect() }
-        startTopWay()
-        showLastCrashIfAny()
+        startCanbusIfEnabled()
         checkForUpdates()
         startPeriodicUpdateCheck()
     }
@@ -294,8 +326,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        topWay?.stop()
-        twCan?.stop()
+        stopCanbus(updateUi = false)
         pollJob?.cancel()
         connection?.close()
         super.onDestroy()
@@ -403,39 +434,78 @@ class MainActivity : AppCompatActivity() {
         CarTile("car_avg", "Consumo medio", car.avgConsumptionUnit, false)
     )
 
-    private fun startTopWay() {
-        val tw = TopWayCar(this) { data -> runOnUiThread { applyCarData(data) } }
-        tw.start()
-        topWay = tw   // se guarda aunque no conecte, para el diagnóstico
-
-        // El acceso directo al bus (TWUtil) solo se arranca al abrir "Registro CAN de la pantalla"
-    }
-
-    private fun ensureCanStarted() {
-        if (twCan != null) return
-        val can = TwCanBus { id, data -> onCanMessage(id, data) }
-        twCan = can
-        can.start()
-    }
-
-    /** Guarda el último valor de cada mensaje y un historial de cambios (para identificar bits). */
-    private fun onCanMessage(id: Int, data: IntArray) {
-        synchronized(canLast) {
-            val old = canLast[id]
-            canCounts[id] = (canCounts[id] ?: 0) + 1
-            if (old == null || !old.contentEquals(data)) {
-                canLast[id] = data
-                val line = canTime.format(java.util.Date()) + "  " + canIdText(id) + "  " +
-                    (old?.let { hexList(it) + "  →  " } ?: "") + hexList(data)
-                canChanges.addLast(line)
-                while (canChanges.size > 400) canChanges.removeFirst()
-            }
+    // Enciende/apaga desde el menú. Al arrancar la app solo se conecta si estaba activado.
+    private fun toggleCanbus() {
+        val enable = !prefs.getBoolean(KEY_CANBUS, false)
+        prefs.edit().putBoolean(KEY_CANBUS, enable).apply()
+        if (enable) {
+            startCanbusGuarded()
+            toast("Datos de la pantalla activados")
+        } else {
+            stopCanbus(updateUi = true)
+            toast("Datos de la pantalla desactivados")
         }
     }
 
-    private fun canIdText(id: Int) = String.format("0x%04X", id and 0xFFFF)
+    /**
+     * Si la última vez la app se cerró justo después de activar el CANbus, se desactiva solo
+     * para que la app vuelva a abrir.
+     */
+    private fun startCanbusIfEnabled() {
+        if (!prefs.getBoolean(KEY_CANBUS, false)) return
+        if (prefs.getBoolean(KEY_CANBUS_STARTING, false)) {
+            prefs.edit().putBoolean(KEY_CANBUS, false).putBoolean(KEY_CANBUS_STARTING, false).apply()
+            AlertDialog.Builder(this)
+                .setTitle("Datos de la pantalla desactivados")
+                .setMessage("La app se cerró la última vez que se conectó a la caja CANbus, así que se ha desactivado. Puedes volver a activarla en Más ⋮.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        startCanbusGuarded()
+    }
 
-    private fun hexList(v: IntArray) = v.joinToString(" ") { String.format("%02X", it and 0xFFFFFFFF.toInt()) }
+    private fun startCanbusGuarded() {
+        prefs.edit().putBoolean(KEY_CANBUS_STARTING, true).commit()
+        startCanbus()
+        // Si en 20 s no se ha cerrado nada, se da por bueno
+        lifecycleScope.launch {
+            delay(20_000)
+            prefs.edit().putBoolean(KEY_CANBUS_STARTING, false).apply()
+        }
+    }
+
+    private fun startCanbus() {
+        if (canbusRunning) return
+        try {
+            val filter = android.content.IntentFilter().apply {
+                addAction(CanBusService.ACTION_CAR_DATA)
+                addAction(CanBusService.ACTION_CAN_STATUS)
+            }
+            ContextCompat.registerReceiver(this, canbusReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            bindService(Intent(this, CanBusService::class.java), canbusConnection, BIND_AUTO_CREATE)
+            canbusRunning = true
+        } catch (e: Exception) {
+            toast("No se pudo iniciar el módulo CANbus: ${e.message}")
+        }
+    }
+
+    private fun stopCanbus(updateUi: Boolean) {
+        if (!canbusRunning) return
+        canbusRunning = false
+        try { unbindService(canbusConnection) } catch (e: Exception) { }
+        try { unregisterReceiver(canbusReceiver) } catch (e: Exception) { }
+        if (updateUi) clearCarData()
+    }
+
+    private fun clearCarData() {
+        car = TopWayCar.CarData()
+        oilFromCar = false
+        carBanner.visibility = View.GONE
+        lampStates.remove(lampOilPressure)
+        setLamp(lampOilPressure, "PRESIÓN ACEITE", Lamp.UNKNOWN)
+        buildGrid()
+    }
 
     private fun applyCarData(d: TopWayCar.CarData) {
         val firstTime = d.connected && !car.connected
@@ -508,39 +578,11 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- Registro de errores
 
-    /** Si la app se cierra por un error, lo guarda para enseñarlo la próxima vez que se abra. */
-    private fun installCrashReporter() {
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        if (previous is CrashSaver) return
-        Thread.setDefaultUncaughtExceptionHandler(CrashSaver(java.io.File(filesDir, CRASH_FILE), previous))
-    }
-
-    private class CrashSaver(
-        private val file: java.io.File,
-        private val previous: Thread.UncaughtExceptionHandler?
-    ) : Thread.UncaughtExceptionHandler {
-        override fun uncaughtException(t: Thread, e: Throwable) {
-            try {
-                val sw = java.io.StringWriter()
-                e.printStackTrace(java.io.PrintWriter(sw))
-                file.writeText(
-                    "nando_OBD2 v${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} · " +
-                        "${Build.MANUFACTURER} ${Build.MODEL}\nHilo: ${t.name}\n\n$sw"
-                )
-            } catch (ignored: Throwable) {
-            }
-            previous?.uncaughtException(t, e)
-        }
-    }
-
-    private fun showLastCrashIfAny() {
-        val file = java.io.File(filesDir, CRASH_FILE)
-        if (!file.exists()) return
-        val report = try { file.readText() } catch (e: Exception) { return }
-        file.delete()
+    private fun showCrashReport(report: String) {
         AlertDialog.Builder(this)
             .setTitle("La app se cerró por un error")
-            .setMessage("La última vez nando_OBD2 se cerró inesperadamente. Comparte el informe para poder arreglarlo.\n\n" + report.take(600))
+            .setMessage("La última vez nando_OBD2 se cerró inesperadamente. Comparte el informe para poder arreglarlo.\n\n" + report.take(700))
+            .setCancelable(false)
             .setPositiveButton("Compartir") { _, _ ->
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
@@ -553,44 +595,21 @@ class MainActivity : AppCompatActivity() {
                     toast("No hay ninguna app para compartir")
                 }
             }
-            .setNegativeButton("Cerrar", null)
+            .setNegativeButton("Continuar") { _, _ ->
+                CrashReports.clear(this)
+                recreate()
+            }
             .show()
     }
 
     // ---------------------------------------------------------------- Registro CAN de la pantalla
 
-    private fun canStatusText(): String {
-        val tw = topWay
-        val sb = StringBuilder()
-        sb.append("Servicio de datos del coche (com.tw.carinfoservice):\n")
-        if (tw == null) {
-            sb.append("  sin iniciar\n")
-        } else {
-            sb.append("  conexión: ").append(if (!tw.bindOk) "no encontrado" else if (tw.serviceConnected) "conectado" else "esperando…").append('\n')
-            sb.append("  avisos recibidos: ${tw.callbackCount}")
-            if (tw.callbackCount > 0) sb.append(" (último código ${tw.lastCallbackCode})")
-            sb.append('\n')
-            tw.lastError?.let { sb.append("  error: ").append(it).append('\n') }
-            val d = tw.snapshot
-            sb.append("  aceite=${d.oilWarning} puertas=${d.doorFrontLeft}/${d.doorFrontRight}/${d.doorRearLeft}/${d.doorRearRight}/${d.boot}")
-            sb.append(" temp=${d.ambientTemp} comb=${d.fuel}\n")
-        }
-        sb.append("\nBus de la pantalla (TWUtil): ").append(twCan?.status ?: "sin iniciar").append('\n')
-        synchronized(canLast) {
-            sb.append("Mensajes distintos: ${canLast.size}\n\n")
-            for ((id, v) in canLast) {
-                sb.append(canIdText(id)).append(" ×").append(canCounts[id] ?: 0).append(":  ").append(hexList(v)).append('\n')
-            }
-            if (canChanges.isNotEmpty()) {
-                sb.append("\nÚltimos cambios:\n")
-                canChanges.toList().takeLast(40).asReversed().forEach { sb.append(it).append('\n') }
-            }
-        }
-        return sb.toString()
-    }
-
     private fun showCanLog() {
-        ensureCanStarted()
+        if (!canbusRunning) {
+            toast("Activa antes «Datos de la pantalla (CANbus)» en Más ⋮")
+            return
+        }
+        sendBroadcast(Intent(CanBusService.ACTION_START_LOG).setPackage(packageName))
         val text = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
@@ -608,11 +627,10 @@ class MainActivity : AppCompatActivity() {
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val all = synchronized(canLast) { canChanges.joinToString("\n") }
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_SUBJECT, "nando_OBD2 · registro CAN")
-                    putExtra(Intent.EXTRA_TEXT, canStatusText() + "\n\nHistorial completo:\n" + all)
+                    putExtra(Intent.EXTRA_TEXT, canStatus + "\n\nHistorial completo:\n" + canHistory)
                 }
                 try {
                     startActivity(Intent.createChooser(send, "Compartir registro"))
@@ -622,8 +640,8 @@ class MainActivity : AppCompatActivity() {
             }
             refresh = lifecycleScope.launch {
                 while (isActive) {
-                    text.text = canStatusText()
-                    delay(700)
+                    text.text = canStatus
+                    delay(800)
                 }
             }
         }
@@ -2331,6 +2349,9 @@ class MainActivity : AppCompatActivity() {
         private const val PLACE_PREFIX = "place_"
         private const val MENU_SHOW_HIDDEN = 7
         private const val MENU_CAN_LOG = 8
+        private const val MENU_CANBUS = 9
+        private const val KEY_CANBUS = "canbus_enabled"
+        private const val KEY_CANBUS_STARTING = "canbus_starting"
         private const val CRASH_FILE = "last_crash.txt"
         private const val UPDATE_RECHECK_MS = 30 * 60 * 1000L
         private const val UPDATE_PERIODIC_MS = 6 * 60 * 60 * 1000L

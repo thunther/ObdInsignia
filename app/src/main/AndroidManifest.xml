@@ -34,5 +34,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Caja CANbus de la pantalla, en un proceso aparte: si falla, no cierra la app -->
+        <service
+            android:name=".CanBusService"
+            android:exported="false"
+            android:process=":canbus" />
     </application>
 </manifest>

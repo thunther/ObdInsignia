@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
@@ -44,7 +45,46 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
         val instantConsumptionUnit: String = "",
         val avgConsumption: Float? = null,
         val avgConsumptionUnit: String = ""
-    )
+    ) {
+        /** Para enviar los datos del proceso ":canbus" a la app principal. */
+        fun toBundle(): Bundle = Bundle().apply {
+            putBoolean("connected", connected)
+            putFlag("oil", oilWarning)
+            putFlag("dfl", doorFrontLeft); putFlag("dfr", doorFrontRight)
+            putFlag("drl", doorRearLeft); putFlag("drr", doorRearRight); putFlag("boot", boot)
+            putFlag("rev", reverse); putFlag("hb", handbrake)
+            putFlag("belt1", driverBelt); putFlag("belt2", passengerBelt)
+            putFlag("wash", washerWarning); putFlag("volt", voltageWarning)
+            putInt("speed", speed ?: Int.MIN_VALUE)
+            putFloat("temp", ambientTemp ?: Float.NaN)
+            putFloat("fuel", fuel ?: Float.NaN); putString("fuelU", fuelUnit)
+            putFloat("km", totalKm ?: Float.NaN)
+            putFloat("cons", instantConsumption ?: Float.NaN); putString("consU", instantConsumptionUnit)
+            putFloat("avg", avgConsumption ?: Float.NaN); putString("avgU", avgConsumptionUnit)
+        }
+
+        companion object {
+            private fun Bundle.putFlag(key: String, v: Boolean?) = putInt(key, if (v == null) -1 else if (v) 1 else 0)
+            private fun Bundle.flag(key: String): Boolean? = when (getInt(key, -1)) { 1 -> true; 0 -> false; else -> null }
+            private fun Bundle.num(key: String): Float? = getFloat(key, Float.NaN).takeIf { !it.isNaN() }
+
+            fun fromBundle(b: Bundle) = CarData(
+                connected = b.getBoolean("connected"),
+                oilWarning = b.flag("oil"),
+                doorFrontLeft = b.flag("dfl"), doorFrontRight = b.flag("dfr"),
+                doorRearLeft = b.flag("drl"), doorRearRight = b.flag("drr"), boot = b.flag("boot"),
+                reverse = b.flag("rev"), handbrake = b.flag("hb"),
+                driverBelt = b.flag("belt1"), passengerBelt = b.flag("belt2"),
+                washerWarning = b.flag("wash"), voltageWarning = b.flag("volt"),
+                speed = b.getInt("speed", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE },
+                ambientTemp = b.num("temp"),
+                fuel = b.num("fuel"), fuelUnit = b.getString("fuelU").orEmpty(),
+                totalKm = b.num("km"),
+                instantConsumption = b.num("cons"), instantConsumptionUnit = b.getString("consU").orEmpty(),
+                avgConsumption = b.num("avg"), avgConsumptionUnit = b.getString("avgU").orEmpty()
+            )
+        }
+    }
 
     @Volatile private var data = CarData()
 
