@@ -166,6 +166,10 @@ class MainActivity : AppCompatActivity() {
     /** Pantalla que se está viendo: principal, FAP, batería u otros (y candidatos si se abren) */
     @Volatile private var currentScreen = SCREEN_MAIN
 
+    /** Cuentarrevoluciones tipo reloj (marco de la casilla de RPM) y su escala: 5000 diésel / 7000 gasolina */
+    private val rpmGauge by lazy { RpmGaugeDrawable(resources.displayMetrics.density) }
+    @Volatile private var rpmMax = 5000
+
     /** Casillas que se ven en la principal (además de en su sección) */
     @Volatile private var pinned: List<String> = emptyList()
 
@@ -330,6 +334,7 @@ class MainActivity : AppCompatActivity() {
         currentScreen = prefs.getString("screen", SCREEN_MAIN)?.takeIf { it in SCREENS } ?: SCREEN_MAIN
         placements = loadPlacements()
         pinned = loadPinned()
+        rpmMax = RpmScale.max(this, null)
         unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
         candidates = CandidateStore.load(this)
         buildGrid()
@@ -385,7 +390,10 @@ class MainActivity : AppCompatActivity() {
         for (c in customPids) {
             if (!hiddenByVehicle(c) && !isUnsupported(c)) list.add(TileDef(c.key, c.name, c.unit, c, homeOf(c.key, customHome(c))))
         }
-        for (p in StandardPids.ALL) list.add(TileDef(p.key, p.label, p.unit, null, homeOf(p.key, SCREEN_OTHER)))
+        for (p in StandardPids.ALL) {
+            val unit = if (p.key == "rpm") "rpm · 0–$rpmMax" else p.unit
+            list.add(TileDef(p.key, p.label, unit, null, homeOf(p.key, SCREEN_OTHER)))
+        }
         list.add(TileDef(KEY_VOLT, "Batería", "V", null, homeOf(KEY_VOLT, SCREEN_BAT)))
         list.add(TileDef(KEY_BOOST, "Turbo", "bar", null, homeOf(KEY_BOOST, SCREEN_OTHER)))
         // Datos de la caja CANbus de la pantalla (solo si es una TopWay)
@@ -1009,6 +1017,7 @@ class MainActivity : AppCompatActivity() {
             val m = dp(6)
             setMargins(m, m, m, m)
         }
+        if (key == "rpm") tile.root.foreground = rpmGauge
         grid.addView(tile.root, lp)
         tiles[key] = tile
     }
@@ -1069,6 +1078,20 @@ class MainActivity : AppCompatActivity() {
                 else -> Color.WHITE
             }
             else -> Color.WHITE
+        }
+    }
+
+    /** Mueve la aguja del marco de RPM y cambia de escala (5000 → 7000) si hace falta. */
+    private fun updateRpmGauge(rpm: Double?) {
+        val max = RpmScale.max(this, rpm)
+        runOnUiThread {
+            if (max != rpmMax) {
+                rpmMax = max
+                buildGrid()
+            }
+            val v = rpm ?: 0.0
+            rpmGauge.fraction = (v / max).toFloat()
+            rpmGauge.redZone = v > max * 0.85
         }
     }
 
@@ -1266,6 +1289,7 @@ class MainActivity : AppCompatActivity() {
                 if (!isVisible(p.key, SCREEN_OTHER)) continue
                 val v = readNumber(conn, p.command, p.calc)
                 show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
+                if (p.key == "rpm") updateRpmGauge(v)
             }
             if (isVisible(KEY_VOLT, SCREEN_BAT)) {
                 val volts = conn.readVoltage()
