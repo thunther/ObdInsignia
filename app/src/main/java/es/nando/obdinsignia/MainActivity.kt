@@ -195,8 +195,9 @@ class MainActivity : AppCompatActivity() {
         override fun onServiceDisconnected(name: android.content.ComponentName?) {
             // el proceso ":canbus" se ha caído: la app sigue funcionando sin esos datos
             runOnUiThread {
-                clearCarData()
-                toast("El módulo CANbus de la pantalla se ha detenido")
+                stopCanbus(updateUi = true)
+                prefs.edit().putBoolean(KEY_CANBUS, false).apply()
+                toast("El módulo CANbus de la pantalla se ha detenido y se ha desactivado. Puedes reactivarlo en Más ⋮")
             }
         }
     }
@@ -548,6 +549,7 @@ class MainActivity : AppCompatActivity() {
         if (d.doorRearLeft == true) doors.add("trasera izquierda")
         if (d.doorRearRight == true) doors.add("trasera derecha")
         if (d.boot == true) doors.add("maletero")
+        if (d.hood == true) doors.add("capó")
         val moving = (d.speed ?: 0) > 5
         if (doors.isNotEmpty()) {
             lines.add("🚪 Abierto: " + doors.joinToString(", "))

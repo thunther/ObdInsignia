@@ -27,6 +27,10 @@ class CanBusService : Service() {
     private var logRequested = false
     private var startError: String? = null
 
+    // Datos de las dos vías: servicio com.tw.carinfoservice y mensajes de la caja (TWUtil)
+    private var serviceData = TopWayCar.CarData()
+    private var canData = TopWayCar.CarData()
+
     private val canLast = LinkedHashMap<Int, IntArray>()
     private val canCounts = HashMap<Int, Int>()
     private val canChanges = ArrayDeque<String>()
@@ -44,13 +48,82 @@ class CanBusService : Service() {
         ContextCompat.registerReceiver(this, commands, IntentFilter(ACTION_START_LOG), ContextCompat.RECEIVER_NOT_EXPORTED)
         try {
             val c = TopWayCar(this) { d ->
-                sendBroadcast(Intent(ACTION_CAR_DATA).setPackage(packageName).putExtras(d.toBundle()))
+                handler.post {
+                    serviceData = d
+                    publish()
+                }
             }
             car = c
             c.start()
         } catch (t: Throwable) {
             startError = "${t.javaClass.simpleName}: ${t.message}"
         }
+        // Mensajes directos de la caja CANbus (como el launcher de la pantalla)
+        try {
+            val bus = TwCanBus { id, a1, a2, bytes -> onCanMessage(id, a1, a2, bytes) }
+            can = bus
+            bus.start()
+        } catch (t: Throwable) {
+            startError = (startError?.let { "$it; " } ?: "") + "TWUtil: ${t.javaClass.simpleName}: ${t.message}"
+        }
+    }
+
+    /** Junta las dos fuentes (lo que llega por la caja directamente tiene prioridad) y lo envía a la app. */
+    private fun publish() {
+        val a = serviceData
+        val b = canData
+        val merged = a.copy(
+            connected = a.connected || b.connected,
+            doorFrontLeft = b.doorFrontLeft ?: a.doorFrontLeft,
+            doorFrontRight = b.doorFrontRight ?: a.doorFrontRight,
+            doorRearLeft = b.doorRearLeft ?: a.doorRearLeft,
+            doorRearRight = b.doorRearRight ?: a.doorRearRight,
+            boot = b.boot ?: a.boot,
+            hood = b.hood ?: a.hood,
+            ambientTemp = b.ambientTemp ?: a.ambientTemp,
+            speed = b.speed ?: a.speed,
+            volt = b.volt ?: a.volt
+        )
+        sendBroadcast(Intent(ACTION_CAR_DATA).setPackage(packageName).putExtras(merged.toBundle()))
+    }
+
+    /** Traduce los mensajes de la caja al estado del coche (formato de las cajas en pantallas TopWay). */
+    private fun decode(id: Int, arg1: Int, arg2: Int, b: IntArray) {
+        fun signed(v: Int) = if (v >= 128) v - 256 else v
+        when (id) {
+            TwCanBus.MSG_DOORS -> if (b.isNotEmpty()) {
+                val d = b[0]
+                canData = canData.copy(
+                    connected = true,
+                    doorFrontLeft = (d and 0x40) != 0,
+                    doorFrontRight = (d and 0x80) != 0,
+                    doorRearLeft = (d and 0x10) != 0,
+                    doorRearRight = (d and 0x20) != 0,
+                    boot = (d and 0x08) != 0,
+                    hood = (d and 0x04) != 0
+                )
+            }
+            TwCanBus.MSG_TEMP -> if (b.size > 1) {
+                val t = signed(b[1])
+                if (t in -39..79) canData = canData.copy(connected = true, ambientTemp = t.toFloat())
+            }
+            TwCanBus.MSG_SPEED -> {
+                if (arg1 in 0..300) canData = canData.copy(connected = true, speed = arg1)
+            }
+            TwCanBus.MSG_VOLT -> if (arg1 == 0 && b.size > 1 && (b[0] and 0x80) == 0) {
+                val v = ((b[0] and 0x7F) * 256 + b[1]) * 0.01f
+                if (v in 5f..20f) canData = canData.copy(connected = true, volt = v)
+            }
+            TwCanBus.MSG_GM -> when (arg1) {
+                0x31 -> if (b.size > 2) {
+                    val t = signed(b[2])
+                    if (t in -39..79) canData = canData.copy(connected = true, ambientTemp = t.toFloat())
+                    if (b[1] > 50) canData = canData.copy(volt = b[1] / 10f)
+                }
+            }
+            else -> return
+        }
+        publish()
     }
 
     override fun onBind(intent: Intent?): IBinder = Binder()
@@ -66,11 +139,6 @@ class CanBusService : Service() {
     // ---------------------------------------------------------------- Registro de mensajes
 
     private fun startLog() {
-        if (can == null) {
-            val c = TwCanBus { id, data -> onCanMessage(id, data) }
-            can = c
-            try { c.start() } catch (t: Throwable) { }
-        }
         if (!logRequested) {
             logRequested = true
             handler.post(statusTick)
@@ -88,7 +156,9 @@ class CanBusService : Service() {
         }
     }
 
-    private fun onCanMessage(id: Int, data: IntArray) {
+    private fun onCanMessage(id: Int, arg1: Int, arg2: Int, bytes: IntArray) {
+        try { decode(id, arg1, arg2, bytes) } catch (e: Exception) { }
+        val data = intArrayOf(arg1, arg2) + bytes
         synchronized(canLast) {
             val old = canLast[id]
             canCounts[id] = (canCounts[id] ?: 0) + 1
@@ -123,7 +193,12 @@ class CanBusService : Service() {
             sb.append("  aceite=${d.oilWarning} puertas=${d.doorFrontLeft}/${d.doorFrontRight}/${d.doorRearLeft}/${d.doorRearRight}/${d.boot}")
             sb.append(" temp=${d.ambientTemp} comb=${d.fuel}\n")
         }
-        sb.append("\nBus de la pantalla (TWUtil): ").append(can?.status ?: "sin iniciar").append('\n')
+        sb.append("\nBus de la pantalla (TWUtil): ").append(can?.status ?: "sin iniciar")
+            .append(" · mensajes: ").append(can?.messages ?: 0).append('\n')
+        val m = canData
+        sb.append("  puertas=${m.doorFrontLeft}/${m.doorFrontRight}/${m.doorRearLeft}/${m.doorRearRight}/${m.boot}/${m.hood}")
+            .append(" temp=${m.ambientTemp} vel=${m.speed} volt=${m.volt}\n")
+        sb.append("  (en el registro: arg1 arg2 y después los bytes)\n")
         synchronized(canLast) {
             sb.append("Mensajes distintos: ${canLast.size}\n\n")
             for ((id, v) in canLast) {
