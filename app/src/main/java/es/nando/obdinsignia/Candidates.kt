@@ -14,21 +14,31 @@ object CandidateStore {
     private const val PREFS = "obd"
     private const val KEY = "candidates"
     private const val KEY_SEEDED = "candidates_seed_v1"
+    private const val KEY_CLUTCH_MOVED = "candidates_clutch_moved"
 
     /** Bits que cambiaron al arrancar en el escaneo del Insignia 2.0 CDTI (posible manocontacto de aceite). */
     private val SEED = listOf(
-        "2020" to 7, "1125" to 2, "1127" to 4, "203F" to 0,
+        "2020" to 7, "1127" to 4, "203F" to 0,
         "206A" to 7, "1123" to 4, "1131" to 2, "3263" to 4
     ).map { (did, bit) -> CustomPid("Candidato", "7E0", "22$did", "{A:$bit}", "") }
 
     fun load(ctx: Context): List<CustomPid> {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val saved = read(ctx)
-        if (prefs.getBoolean(KEY_SEEDED, false)) return saved
-        val merged = saved + SEED.filter { s -> saved.none { it.command == s.command && it.formula == s.formula } }
-        save(ctx, merged)
-        prefs.edit().putBoolean(KEY_SEEDED, true).apply()
-        return merged
+        if (!prefs.getBoolean(KEY_SEEDED, false)) {
+            val merged = saved + SEED.filter { s -> saved.none { it.command == s.command && it.formula == s.formula } }
+            save(ctx, merged)
+            prefs.edit().putBoolean(KEY_SEEDED, true).apply()
+            return load(ctx)
+        }
+        // El 221125 bit 2 resultó ser el embrague: ya es un PID normal (pantalla «Otros»)
+        if (!prefs.getBoolean(KEY_CLUTCH_MOVED, false)) {
+            val rest = saved.filterNot { it.command == "221125" && it.formula == "{A:2}" }
+            save(ctx, rest)
+            prefs.edit().putBoolean(KEY_CLUTCH_MOVED, true).apply()
+            return rest
+        }
+        return saved
     }
 
     private fun read(ctx: Context): List<CustomPid> {

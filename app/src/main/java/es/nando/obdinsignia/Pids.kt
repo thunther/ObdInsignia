@@ -12,7 +12,7 @@ class StandardPid(
     val unit: String,
     val command: String,
     val decimals: Int,
-    /** true = se ve siempre; false = solo en "Ver más" */
+    /** true = pantalla principal; false = pantalla «Otros» */
     val primary: Boolean,
     val calc: (IntArray) -> Double?
 )
@@ -36,12 +36,15 @@ data class CustomPid(
 ) {
     val key: String get() = "c:$header:$command:$name"
 
-    /** false = solo en "Ver más" */
+    /** false = pantalla «Otros» (los del FAP y la batería tienen su propia pantalla) */
     val primary: Boolean get() = command !in SECONDARY_COMMANDS
 
     companion object {
         private val SECONDARY_COMMANDS = setOf(
             "223278", "223047",                       // km medios entre regen., regen. interrumpidas
+            "223279", "22327A", "223276",             // datos medios de regeneración y km del FAP
+            "2290F8", "2290FB", "2280B6",             // batería (módulo 241)
+            "221125",                                 // embrague
             "22508D", "22119F",                       // segundas lecturas GM (hollín, vida del aceite)
             "2218E7", "2220E3", "22328A", "2236A7"    // nº regeneraciones, turbo real/pedido, filtro de aire
         )
@@ -63,10 +66,10 @@ data class CustomPid(
 object CustomPidStore {
     private const val PREFS = "obd"
     private const val KEY = "custom_pids"
-    private const val KEY_DEFAULTS = "defaults_v5"
+    private const val KEY_DEFAULTS = "defaults_v7"
 
     /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
-    private val OLD_DEFAULT_COMMANDS = setOf("22336A", "223039", "2220F2")
+    private val OLD_DEFAULT_COMMANDS = setOf("22336A", "223039", "2220F2", "22005C")
 
     /**
      * PIDs de modo 22 del FAP para el Insignia 2.0 CDTI.
@@ -76,14 +79,24 @@ object CustomPidStore {
         CustomPid("Saturación FAP", "7E0", "223275", "A", "%"),
         CustomPid("Regeneración activa", "7E0", "223274", "A*100/255", "%"),
         CustomPid("Km desde regeneración", "7E0", "223277", "A*65536+B*256+C", "km"),
-        CustomPid("Temp. entrada FAP", "7E0", "223279", "A-40", "°C"),
         CustomPid("Km medios entre regen.", "7E0", "223278", "A*65536+B*256+C", "km"),
         CustomPid("Regen. interrumpidas", "7E0", "223047", "A*256+B", ""),
+        // Comprobados con un registro Bluetooth de otra app en el Insignia del autor (14/12/2026)
+        CustomPid("Temp. escape (EGT)", "7E0", "22303A", "(A*256+B)/10-40", "°C"),
+        CustomPid("Presión diferencial FAP", "7E0", "223273", "A", "kPa"),
+        CustomPid("Temp. aceite", "7E0", "221154", "A-40", "°C"),
+        CustomPid("Temp. media FAP en regen.", "7E0", "223279", "A*5-40", "°C"),
+        CustomPid("Duración media regen.", "7E0", "22327A", "A*256+B", "s"),
+        CustomPid("Km desde cambio de FAP", "7E0", "223276", "A*65536+B*256+C", "km"),
+        CustomPid("Carga batería (SOC)", "241", "2290F8", "(A*256+B)*100/32768", "%"),
+        CustomPid("Corriente batería", "241", "2290FB", "(A*256+B-{A:7}*65536)/128", "A"),
+        CustomPid("Alternador (PWM)", "241", "2280B6", "(A*256+B)*100/65535", "%"),
+        // Identificado por el autor entre los candidatos del escáner
+        CustomPid("Embrague pisado", "7E0", "221125", "{A:2}", ""),
 
         // PIDs de la centralita GM/Opel. Datos de OBDb (https://github.com/OBDb, CC BY-SA 4.0),
         // tal como los usa OpenOBD (https://github.com/Garcy99/OpenOBD, licencia MIT).
         CustomPid("Presión aceite", "7E0", "222345", "A*0.04", "bar"),
-        CustomPid("Temp. aceite", "7E0", "22005C", "A", "°C"),
         CustomPid("Vida del aceite", "7E0", "224DC0", "A*100/255", "%"),
         CustomPid("Hollín FAP (GM)", "7E0", "2218E4", "(A*256+B)*763/50000", "%"),
         CustomPid("Temp. FAP (GM)", "7E0", "2218DE", "(A*256+B)*0.019608-40", "°C"),
@@ -103,8 +116,8 @@ object CustomPidStore {
 
         // Al actualizar: quitamos los PIDs antiguos y añadimos los nuevos que no estén ya
         val kept = saved.filter { it.command !in OLD_DEFAULT_COMMANDS }
-            // Corrección: la temperatura de entrada del FAP con A*5-40 daba valores imposibles (655 °C al ralentí)
-            .map { if (it.command == "223279" && it.formula == "A*5-40") it.copy(formula = "A-40") else it }
+            // Corrección: 223279 no es la temperatura en directo del FAP sino la media durante las regeneraciones
+            .map { if (it.command == "223279") it.copy(name = "Temp. media FAP en regen.", formula = "A*5-40") else it }
             // Corrección: en el Insignia la temperatura de aceite GM viene directa en °C (con A-40 daba -20 °C en frío)
             .map { if (it.command == "22005C" && it.formula == "A-40") it.copy(formula = "A") else it }
         val merged = kept + DEFAULTS.filter { d -> kept.none { it.command == d.command } }

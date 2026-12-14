@@ -78,6 +78,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var dtcOpen = false
     @Volatile private var scannerOpen = false
     @Volatile private var modulesOpen = false
+    @Volatile private var brakesOpen = false
 
     // Escáner de PIDs (se guarda mientras la app esté abierta)
     private var scanOff: Map<Int, IntArray> = emptyMap()
@@ -163,7 +164,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    @Volatile private var showMore = false
+    /** Pantalla que se está viendo: principal, FAP, batería u otros (y candidatos si se abren) */
+    @Volatile private var currentScreen = SCREEN_MAIN
 
     /** Dónde ha colocado el usuario cada casilla: clave → "main" o "more" (si no, la posición por defecto) */
     @Volatile private var placements: Map<String, String> = emptyMap()
@@ -267,6 +269,10 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_VEHICLE, 3, "Ajustes del vehículo")
                 menu.add(0, MENU_MODULES, 4, "Módulos: ABS, airbag… (beta)")
                 menu.add(0, MENU_IMPORT, 5, "Importar / exportar PIDs")
+                menu.add(0, MENU_BRAKES, 5, "Frenos y ruedas (ABS)")
+                menu.add(0, MENU_CANDIDATES, 5, "Candidatos (avanzado)")
+                if (Stats.available) menu.add(0, MENU_STATS, 8,
+                    "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
                 menu.add(0, MENU_CANBUS, 9,
                     "Datos de la pantalla (CANbus): " + if (prefs.getBoolean(KEY_CANBUS, false)) "ACTIVADO" else "desactivado")
                 if (prefs.getBoolean(KEY_CANBUS, false)) menu.add(0, MENU_CAN_LOG, 10, "Registro CAN de la pantalla")
@@ -281,6 +287,17 @@ class MainActivity : AppCompatActivity() {
                         MENU_VEHICLE -> showVehicleSettings()
                         MENU_MODULES -> showModules()
                         MENU_IMPORT -> showImportExport()
+                        MENU_BRAKES -> showBrakes()
+                        MENU_STATS -> {
+                            val on = Stats.consent() != true
+                            Stats.setConsent(on)
+                            if (on) Stats.track("app_iniciada")
+                            toast(if (on) "Estadísticas anónimas activadas. ¡Gracias!" else "Estadísticas anónimas desactivadas")
+                        }
+                        MENU_CANDIDATES -> withPassword {
+                            showCandidates = true
+                            selectScreen(SCREEN_CAND)
+                        }
                         MENU_CAN_LOG -> withPassword { showCanLog() }
                         MENU_CANBUS -> toggleCanbus()
                         MENU_SHOW_HIDDEN -> resetUnsupported()
@@ -310,11 +327,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         customPids = CustomPidStore.load(this)
-        showMore = prefs.getBoolean("show_more", false)
+        currentScreen = prefs.getString("screen", SCREEN_MAIN)?.takeIf { it in SCREENS } ?: SCREEN_MAIN
         placements = loadPlacements()
         unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
         candidates = CandidateStore.load(this)
         buildGrid()
+        askStatsConsent()
+        if (savedInstanceState == null) Stats.track("app_iniciada")
         ensureBluetooth { autoConnect() }
         startCanbusIfEnabled()
         checkForUpdates()
@@ -341,24 +360,15 @@ class MainActivity : AppCompatActivity() {
         grid.columnCount =
             if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
 
-        // Pantalla principal y "Ver más", según la posición por defecto o la que eligió el usuario
-        addTilesFor(main = true)
-        addShowMoreButton()
-        if (showMore) addTilesFor(main = false)
-
-        // Candidatos (con contraseña)
-        addFullWidthButton(if (showCandidates) "Ocultar candidatos ▲" else "Candidatos 🔒 ▼") {
-            if (showCandidates) {
+        // Pestañas para cambiar de pantalla: principal, FAP, batería, otros (y candidatos si están abiertos)
+        addScreenTabs()
+        if (currentScreen != SCREEN_CAND) {
+            addTilesFor(currentScreen)
+        } else {
+            addFullWidthButton("Cerrar candidatos ✕") {
                 showCandidates = false
-                buildGrid()
-            } else {
-                withPassword {
-                    showCandidates = true
-                    buildGrid()
-                }
+                selectScreen(SCREEN_MAIN)
             }
-        }
-        if (showCandidates) {
             for (c in candidates) {
                 val detail = "${c.command} · ${c.formula}" + if (c.unit.isNotBlank()) " · ${c.unit}" else ""
                 addTile(CandidateStore.key(c), c.name, detail, c) { showCandidateMenu(c) }
@@ -366,22 +376,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun addTilesFor(main: Boolean) {
+    private fun addTilesFor(screen: String) {
         for (c in customPids) {
-            if (!hiddenByVehicle(c) && !isUnsupported(c) && isOnMain(c.key, c.primary) == main) addTile(c.key, c.name, c.unit, c)
+            if (!hiddenByVehicle(c) && !isUnsupported(c) && screenOf(c.key, customScreen(c)) == screen) addTile(c.key, c.name, c.unit, c)
         }
         for (p in StandardPids.ALL) {
-            if (isOnMain(p.key, p.primary) == main) addTile(p.key, p.label, p.unit, null)
+            if (screenOf(p.key, stdScreen(p)) == screen) addTile(p.key, p.label, p.unit, null)
         }
-        if (isOnMain(KEY_VOLT, true) == main) addTile(KEY_VOLT, "Batería", "V", null)
-        if (isOnMain(KEY_BOOST, false) == main) addTile(KEY_BOOST, "Turbo", "bar", null)
+        if (screenOf(KEY_VOLT, SCREEN_MAIN) == screen) addTile(KEY_VOLT, "Batería", "V", null)
+        if (screenOf(KEY_BOOST, SCREEN_OTHER) == screen) addTile(KEY_BOOST, "Turbo", "bar", null)
 
         // Datos de la caja CANbus de la pantalla (solo si es una TopWay)
         if (car.connected) {
             for (t in carTiles()) {
-                if (isOnMain(t.key, t.mainByDefault) == main) addTile(t.key, t.label, t.unit, null)
+                if (screenOf(t.key, carScreen(t)) == screen) addTile(t.key, t.label, t.unit, null)
             }
         }
+        if (grid.childCount <= 1) {
+            addFullWidthText("No hay datos en esta pantalla.\nMantén pulsada una casilla de otra pantalla para traerla aquí.")
+        }
+    }
+
+    /** Fila de pestañas para cambiar de pantalla. */
+    private fun addScreenTabs() {
+        val screens = if (showCandidates) SCREENS + SCREEN_CAND else SCREENS
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (id in screens) {
+            val selected = id == currentScreen
+            val b = Button(this).apply {
+                text = SCREEN_NAMES[id]
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(if (selected) Color.BLACK else Color.WHITE)
+                background = GradientDrawable().apply {
+                    setColor(if (selected) 0xFFFF9800.toInt() else 0xFF2A2A2A.toInt())
+                    cornerRadius = dp(10).toFloat()
+                }
+                setPadding(dp(4), 0, dp(4), 0)
+                setOnClickListener { selectScreen(id) }
+            }
+            row.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        }
+        val lp = GridLayout.LayoutParams(
+            GridLayout.spec(GridLayout.UNDEFINED),
+            GridLayout.spec(GridLayout.UNDEFINED, grid.columnCount, 1f)
+        ).apply {
+            width = 0
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+            setMargins(dp(3), dp(6), dp(3), dp(6))
+        }
+        grid.addView(row, lp)
+    }
+
+    private fun selectScreen(id: String) {
+        currentScreen = id
+        if (id != SCREEN_CAND) prefs.edit().putString("screen", id).apply()
+        buildGrid()
+    }
+
+    private fun addFullWidthText(t: String) {
+        val v = makeText(t, 15f, 0xFFAAAAAA.toInt()).apply { setPadding(dp(16), dp(24), dp(16), dp(24)) }
+        val lp = GridLayout.LayoutParams(
+            GridLayout.spec(GridLayout.UNDEFINED),
+            GridLayout.spec(GridLayout.UNDEFINED, grid.columnCount, 1f)
+        ).apply { width = 0 }
+        grid.addView(v, lp)
     }
 
     // ---------------------------------------------------------------- Contraseña de funciones avanzadas
@@ -604,6 +663,86 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    // ---------------------------------------------------------------- Estadísticas anónimas
+
+    /** La primera vez pregunta si se pueden enviar estadísticas anónimas de uso. */
+    private fun askStatsConsent() {
+        if (!Stats.available || Stats.consent() != null) return
+        AlertDialog.Builder(this)
+            .setTitle("Estadísticas anónimas")
+            .setMessage(
+                "¿Nos ayudas a saber cuánta gente usa nando_OBD2?\n\n" +
+                    "Solo se envía un número aleatorio de instalación, la versión de la app y la de Android. " +
+                    "Nada de datos del coche, ubicación ni nada personal.\n\n" +
+                    "Puedes cambiarlo cuando quieras en Más ⋮."
+            )
+            .setPositiveButton("Sí, enviar") { _, _ ->
+                Stats.setConsent(true)
+                Stats.track("app_iniciada")
+            }
+            .setNegativeButton("No") { _, _ -> Stats.setConsent(false) }
+            .setCancelable(false)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- Frenos y ruedas (ABS)
+
+    private fun showBrakes() {
+        val conn = connection
+        if (conn == null) {
+            toast("Conecta primero el adaptador")
+            return
+        }
+        val text = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 14f
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val scroll = ScrollView(this).apply { addView(text) }
+        var job: Job? = null
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Frenos y ruedas (ABS)")
+            .setView(scroll)
+            .setNegativeButton("Cerrar", null)
+            .setOnDismissListener {
+                job?.cancel()
+                brakesOpen = false
+            }
+            .create()
+        dialog.setOnShowListener {
+            brakesOpen = true
+            text.text = "Leyendo el módulo de frenos…"
+            job = lifecycleScope.launch(Dispatchers.IO) {
+                delay(300) // deja terminar la lectura normal en curso
+                while (isActive) {
+                    val sb = StringBuilder()
+                    for (p in BRAKE_PIDS) {
+                        val bytes = try { conn.query(p.header, p.command, 1000) } catch (e: Exception) { null }
+                        val value = bytes?.let { b ->
+                            try { Formula(p.formula).eval(b) } catch (e: Exception) { null }
+                        }
+                        val shown = when {
+                            value == null -> "N/D"
+                            p.command == "224075" -> if (value >= 1) "SÍ" else "no"
+                            p.unit == "V" -> String.format(Locale.US, "%.2f V", value)
+                            p.unit == "°" -> String.format(Locale.US, "%+.1f°", value)
+                            p.unit.isEmpty() -> String.format(Locale.US, "%.0f", value)
+                            else -> String.format(Locale.US, "%.0f %s", value, p.unit)
+                        }
+                        val raw = bytes?.joinToString(" ") { String.format("%02X", it) } ?: "—"
+                        sb.append(p.name).append('\n')
+                            .append("   ").append(shown).append("   [").append(p.command.substring(2)).append(": ").append(raw).append("]\n")
+                    }
+                    sb.append("\nPedal suelto: sensor ≈ 1,06 V (54). Pisado: sube hasta ~1,45 V.")
+                    withContext(Dispatchers.Main) { text.text = sb.toString() }
+                    delay(300)
+                }
+            }
+        }
+        dialog.show()
+    }
+
     // ---------------------------------------------------------------- Registro CAN de la pantalla
 
     private fun showCanLog() {
@@ -805,60 +944,61 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- Posición de las casillas
 
-    private fun defaultPlacement(key: String, custom: CustomPid?): Boolean = when {
-        custom != null -> custom.primary
-        key.startsWith("car_") -> carTiles().firstOrNull { it.key == key }?.mainByDefault ?: false
-        key == KEY_VOLT -> true
-        key == KEY_BOOST -> false
-        else -> StandardPids.ALL.firstOrNull { it.key == key }?.primary ?: true
+    private fun defaultScreen(key: String, custom: CustomPid?): String = when {
+        custom != null -> customScreen(custom)
+        key.startsWith("car_") -> carTiles().firstOrNull { it.key == key }?.let { carScreen(it) } ?: SCREEN_OTHER
+        key == KEY_VOLT -> SCREEN_MAIN
+        key == KEY_BOOST -> SCREEN_OTHER
+        else -> StandardPids.ALL.firstOrNull { it.key == key }?.let { stdScreen(it) } ?: SCREEN_MAIN
     }
+
+    /** Pantalla de fábrica de cada PID personalizado: los del FAP y la batería van agrupados. */
+    private fun customScreen(c: CustomPid): String = when {
+        c.command in MAIN_COMMANDS -> SCREEN_MAIN
+        c.command in FAP_COMMANDS -> SCREEN_FAP
+        c.header == "241" -> SCREEN_BAT
+        c.primary -> SCREEN_MAIN
+        else -> SCREEN_OTHER
+    }
+
+    private fun stdScreen(p: StandardPid) = if (p.primary) SCREEN_MAIN else SCREEN_OTHER
+
+    private fun carScreen(t: CarTile) = if (t.mainByDefault) SCREEN_MAIN else SCREEN_OTHER
 
     private fun loadPlacements(): Map<String, String> =
         prefs.all.filterKeys { it.startsWith(PLACE_PREFIX) }
             .mapNotNull { (k, v) -> (v as? String)?.let { k.removePrefix(PLACE_PREFIX) to it } }
             .toMap()
 
-    /** ¿Va en la pantalla principal? [default] = posición de fábrica. */
-    private fun isOnMain(key: String, default: Boolean): Boolean =
-        when (placements[key]) {
-            "main" -> true
-            "more" -> false
-            else -> default
-        }
+    /**
+     * Pantalla en la que va cada casilla: la que eligió el usuario o la de fábrica.
+     * Las colocaciones antiguas en «Ver más» se ignoran para que los datos queden agrupados por temas.
+     */
+    private fun screenOf(key: String, default: String): String =
+        placements[key]?.takeIf { it in SCREENS && it != "more" } ?: default
 
     /** Se pide al coche si está a la vista. */
-    private fun isVisible(key: String, default: Boolean) = showMore || isOnMain(key, default)
+    private fun isVisible(key: String, default: String) = screenOf(key, default) == currentScreen
 
-    private fun moveTile(key: String, toMain: Boolean) {
-        val place = if (toMain) "main" else "more"
-        prefs.edit().putString(PLACE_PREFIX + key, place).apply()
-        placements = placements + (key to place)
+    private fun moveTile(key: String, screen: String) {
+        prefs.edit().putString(PLACE_PREFIX + key, screen).apply()
+        placements = placements + (key to screen)
         buildGrid()
-        toast(if (toMain) "Movido a la pantalla principal" else "Movido a «Ver más»")
+        toast("Movido a «${SCREEN_NAMES[screen]}»")
     }
 
-    /** Pulsación larga en una casilla: mover entre secciones (y borrar si es un PID personalizado). */
-    private fun showTileMenu(key: String, label: String, defaultMain: Boolean, custom: CustomPid?) {
-        val onMain = isOnMain(key, defaultMain)
-        val options = mutableListOf(if (onMain) "Mover a «Ver más»" else "Mover a la pantalla principal")
+    /** Pulsación larga en una casilla: mover a otra pantalla (y borrar si es un PID personalizado). */
+    private fun showTileMenu(key: String, label: String, default: String, custom: CustomPid?) {
+        val here = screenOf(key, default)
+        val targets = SCREENS.filter { it != here }
+        val options = targets.map { "Mover a «${SCREEN_NAMES[it]}»" }.toMutableList()
         if (custom != null) options.add("Borrar")
         AlertDialog.Builder(this)
             .setTitle(label)
             .setItems(options.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> moveTile(key, !onMain)
-                    1 -> custom?.let { confirmDelete(it) }
-                }
+                if (which < targets.size) moveTile(key, targets[which]) else custom?.let { confirmDelete(it) }
             }
             .show()
-    }
-
-    private fun addShowMoreButton() {
-        addFullWidthButton(if (showMore) "Ver menos ▲" else "Ver más ▼") {
-            showMore = !showMore
-            prefs.edit().putBoolean("show_more", showMore).apply()
-            buildGrid()
-        }
     }
 
     private fun addFullWidthButton(label: String, onClick: () -> Unit) {
@@ -888,7 +1028,7 @@ class MainActivity : AppCompatActivity() {
         val tile = Tile(label, unit, values[key] ?: "--", custom != null)
         tile.valueView.setTextColor(colors[key] ?: Color.WHITE)
         tile.root.setOnLongClickListener {
-            if (onLongPress != null) onLongPress() else showTileMenu(key, label, defaultPlacement(key, custom), custom)
+            if (onLongPress != null) onLongPress() else showTileMenu(key, label, defaultScreen(key, custom), custom)
             true
         }
         val lp = GridLayout.LayoutParams(
@@ -969,7 +1109,7 @@ class MainActivity : AppCompatActivity() {
         return when (pid.command) {
             "223275", "2218E4", "22508D" -> if (v >= 80) COLOR_RED else Color.WHITE   // Saturación / hollín FAP
             OIL_PRESSURE_CMD -> if (v < OIL_LOW_BAR) COLOR_RED else Color.WHITE        // Presión de aceite
-            "22005C" -> when {                                                          // Temperatura de aceite
+            "22005C", "221154" -> when {                                                          // Temperatura de aceite
                 v >= 130 -> COLOR_RED
                 v < 60 -> COLOR_BLUE
                 else -> Color.WHITE
@@ -979,7 +1119,7 @@ class MainActivity : AppCompatActivity() {
                 v <= 15 -> COLOR_ORANGE
                 else -> Color.WHITE
             }
-            "2218DE", "223279" -> if (v >= RegenMonitor.REGEN_TEMP_C) COLOR_ORANGE else Color.WHITE  // FAP regenerando
+            "2218DE", "22303A" -> if (v >= RegenMonitor.REGEN_TEMP_C) COLOR_ORANGE else Color.WHITE  // FAP regenerando
             else -> Color.WHITE
         }
     }
@@ -1096,6 +1236,7 @@ class MainActivity : AppCompatActivity() {
                 val protocol = conn.initialize()
                 val baroKpa = readNumber(conn, "0133") { it.getOrNull(0)?.toDouble() } ?: 101.3
                 setStatus("Conectado · $protocol")
+                Stats.track("obd_conectado", mapOf("protocolo" to protocol.take(40)))
                 runOnUiThread { askNotificationPermissionOnce() }
                 pollLoop(conn, baroKpa)
             } catch (e: CancellationException) {
@@ -1130,7 +1271,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun pollLoop(conn: ObdConnection, baroKpa: Double) {
         var lastOilCheck = 0L
         while (currentCoroutineContext().isActive) {
-            if (consoleOpen || dtcOpen || scannerOpen || modulesOpen) {
+            if (consoleOpen || dtcOpen || scannerOpen || modulesOpen || brakesOpen) {
                 delay(200)
                 continue
             }
@@ -1149,15 +1290,15 @@ class MainActivity : AppCompatActivity() {
 
             // Datos estándar: solo los que están a la vista, así el resto se refresca antes
             for (p in StandardPids.ALL) {
-                if (!isVisible(p.key, p.primary)) continue
+                if (!isVisible(p.key, stdScreen(p))) continue
                 val v = readNumber(conn, p.command, p.calc)
                 show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
             }
-            if (isVisible(KEY_VOLT, true)) {
+            if (isVisible(KEY_VOLT, SCREEN_MAIN)) {
                 val volts = conn.readVoltage()
                 show(KEY_VOLT, fmt(volts, 1), colorFor(KEY_VOLT, volts))
             }
-            if (isVisible(KEY_BOOST, false)) {
+            if (isVisible(KEY_BOOST, SCREEN_OTHER)) {
                 // Presión del turbo = presión absoluta del colector (MAP) - presión atmosférica
                 val mapKpa = readNumber(conn, "010B") { it.getOrNull(0)?.toDouble() }
                 show(KEY_BOOST, fmt(mapKpa?.let { (it - baroKpa) / 100.0 }, 2))
@@ -1166,8 +1307,8 @@ class MainActivity : AppCompatActivity() {
             val readings = HashMap<String, Double>()
             val noData = mutableListOf<CustomPid>()
             for (c in customPids) {
-                // Los de "Ver más" no se piden si están ocultos, salvo los que vigilan el FAP
-                if (!isVisible(c.key, c.primary) && c.command !in RegenMonitor.WATCHED) continue
+                // Solo se piden los de la pantalla a la vista, salvo los que vigilan el FAP
+                if (!isVisible(c.key, customScreen(c)) && c.command !in RegenMonitor.WATCHED) continue
                 if (hiddenByVehicle(c) || isUnsupported(c)) continue
                 var value: Double? = null
                 val text = try {
@@ -1177,7 +1318,7 @@ class MainActivity : AppCompatActivity() {
                         "N/D"
                     } else {
                         value = Formula(c.formula).eval(bytes)
-                        fmtAuto(value)
+                        if (c.command == "221125" && c.formula == "{A:2}") (if (value >= 1) "SÍ" else "no") else fmtAuto(value)
                     }
                 } catch (e: ObdTimeoutException) {
                     "T/O"
@@ -1191,7 +1332,7 @@ class MainActivity : AppCompatActivity() {
             trackUnsupported(noData, readings)
 
             // Candidatos: solo mientras su sección está abierta
-            if (showCandidates) {
+            if (currentScreen == SCREEN_CAND) {
                 for (c in candidates) {
                     val key = CandidateStore.key(c)
                     val text = try {
@@ -2352,6 +2493,43 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_SHOW_HIDDEN = 7
         private const val MENU_CAN_LOG = 8
         private const val MENU_CANBUS = 9
+        private const val MENU_BRAKES = 11
+        private const val MENU_CANDIDATES = 12
+        private const val MENU_STATS = 13
+
+        private const val SCREEN_MAIN = "main"
+        private const val SCREEN_FAP = "fap"
+        private const val SCREEN_BAT = "bat"
+        private const val SCREEN_OTHER = "other"
+        private const val SCREEN_CAND = "cand"
+        private val SCREENS = listOf(SCREEN_MAIN, SCREEN_FAP, SCREEN_BAT, SCREEN_OTHER)
+        private val SCREEN_NAMES = mapOf(
+            SCREEN_MAIN to "Principal", SCREEN_FAP to "FAP", SCREEN_BAT to "Batería",
+            SCREEN_OTHER to "Otros", SCREEN_CAND to "Candidatos"
+        )
+
+        /** PIDs del FAP que se quedan en la pantalla principal por defecto */
+        private val MAIN_COMMANDS = setOf("223275", "223277", "221154", "222345")
+
+        /** Resto de datos del FAP: van a su pantalla */
+        private val FAP_COMMANDS = setOf(
+            "223274", "22303A", "223273", "223279", "223278", "22327A", "223276", "223047",
+            "2218E4", "2218DE", "223807", "2218E7", "22508D"
+        )
+
+        /** Datos del módulo de frenos (EBCM, cabecera 243), sacados del registro Bluetooth de otra app. */
+        private val BRAKE_PIDS = listOf(
+            CustomPid("Pedal de freno pisado", "243", "224075", "{A:7}", ""),
+            CustomPid("Sensor presión de freno", "243", "224070", "A*5/255", "V"),
+            CustomPid("Sensor presión (valor)", "243", "224070", "A", ""),
+            CustomPid("Velocidad rueda del. izq.", "243", "224051", "A", "km/h"),
+            CustomPid("Velocidad rueda del. der.", "243", "224052", "A", "km/h"),
+            CustomPid("Velocidad rueda tras. izq.", "243", "224053", "A", "km/h"),
+            CustomPid("Velocidad rueda tras. der.", "243", "224054", "A", "km/h"),
+            CustomPid("Ángulo de volante", "243", "224031", "(A*256+B-{A:7}*65536)*0.022", "°"),
+            CustomPid("Tensión del sistema", "243", "22402D", "A/15", "V"),
+            CustomPid("Tensión bomba ABS", "243", "224071", "A/15", "V")
+        )
         private const val KEY_CANBUS = "canbus_enabled"
         private const val KEY_CANBUS_STARTING = "canbus_starting"
         private const val CRASH_FILE = "last_crash.txt"

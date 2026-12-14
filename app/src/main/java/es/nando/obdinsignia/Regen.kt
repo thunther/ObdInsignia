@@ -5,7 +5,7 @@ package es.nando.obdinsignia
  *
  * Señales que usa, por orden de fiabilidad:
  *  - Estado de regeneración (223274) > 0. Si el coche lo da, MANDA: no se mira la temperatura.
- *  - Si no hay estado: temperatura de entrada del FAP (2218DE / 223279) por encima de [REGEN_TEMP_C]
+ *  - Si no hay estado: temperatura de escape (2218DE / 22303A) por encima de [REGEN_TEMP_C]
  *    durante varias lecturas seguidas y con un valor creíble.
  *  - Contador de regeneraciones (2218E7) que sube
  * Para saber si terminó bien mira si se ha puesto a cero la distancia desde la última
@@ -101,14 +101,14 @@ class RegenMonitor {
     companion object {
         const val STATUS = "223274"
         const val TEMP_GM = "2218DE"
-        const val TEMP_TABLE = "223279"
+        const val TEMP_TABLE = "22303A"   // temperatura de escape en directo (EGT1)
         const val COUNTER_GM = "2218E7"
         const val KM_GM = "223807"
         const val KM_TABLE = "223277"
         const val SOOT_GM = "2218E4"
         const val SOOT_TABLE = "223275"
 
-        /** Comandos que se leen siempre, aunque su casilla esté en "Ver más". */
+        /** Comandos que se leen siempre, aunque su casilla esté en otra pantalla. */
         val WATCHED = setOf(STATUS, TEMP_GM, TEMP_TABLE, COUNTER_GM, KM_GM, KM_TABLE, SOOT_GM, SOOT_TABLE)
 
         const val REGEN_TEMP_C = 520.0

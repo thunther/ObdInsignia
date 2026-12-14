@@ -84,6 +84,10 @@ class ObdConnection(private val device: BluetoothDevice) {
     private fun setHeader(header: String) {
         if (header != currentHeader) {
             send("ATSH$header")
+            // Módulos GMLAN (cabecera 24x): la respuesta llega por 64x, hay que decirle al adaptador que la escuche
+            val gm = Regex("24[0-9A-F]").matches(header)
+            val wasGm = currentHeader?.let { Regex("24[0-9A-F]").matches(it) } ?: true
+            if (gm) send("ATCRA6" + header.substring(1)) else if (wasGm) send("ATCRA")
             currentHeader = header
         }
     }

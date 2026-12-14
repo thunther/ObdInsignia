@@ -12,6 +12,9 @@ val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 val githubRepo = System.getenv("GITHUB_REPOSITORY") ?: ""
 // Versión para Google Play: fecha y hora de compilación (aaMMddHH), siempre creciente
 val playVersion = SimpleDateFormat("yyMMddHH").format(Date()).toInt()
+// Clave de Aptabase (estadísticas anónimas). Va en gradle.properties: APTABASE_KEY=A-EU-...
+// Vacía = estadísticas desactivadas.
+val aptabaseKey = (findProperty("APTABASE_KEY") as String?)?.trim() ?: ""
 
 android {
     namespace = "es.nando.obdinsignia"
@@ -24,6 +27,7 @@ android {
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
+        buildConfigField("String", "APTABASE_KEY", "\"$aptabaseKey\"")
     }
 
     buildFeatures {
@@ -84,4 +88,5 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.github.aptabase:aptabase-kotlin:0.0.8")
 }
