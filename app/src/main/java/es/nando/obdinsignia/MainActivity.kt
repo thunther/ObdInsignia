@@ -2307,6 +2307,31 @@ class MainActivity : AppCompatActivity() {
      * En las pantallas del coche la app casi nunca se cierra, así que además de al arrancar
      * se comprueba al volver a la app (como mucho cada 30 min) y cada 6 h si sigue abierta.
      */
+    /** Momento en que la app pasó a primer plano (para medir el tiempo de uso) */
+    private var visibleSince = 0L
+
+    override fun onStart() {
+        super.onStart()
+        visibleSince = System.currentTimeMillis()
+    }
+
+    /** Al salir de la app (o dejarla en segundo plano) se envía cuánto tiempo se ha usado. */
+    override fun onStop() {
+        super.onStop()
+        if (isChangingConfigurations || visibleSince == 0L) return   // un giro de pantalla no cuenta
+        val seconds = ((System.currentTimeMillis() - visibleSince) / 1000).toInt()
+        visibleSince = 0L
+        if (seconds < 5) return
+        Stats.track(
+            "app_cerrada",
+            mapOf(
+                "minutos" to (seconds + 30) / 60,
+                "segundos" to seconds,
+                "obd" to if (connection != null) "conectado" else "sin conectar"
+            )
+        )
+    }
+
     override fun onResume() {
         super.onResume()
         if (lastUpdateCheck != 0L && System.currentTimeMillis() - lastUpdateCheck > UPDATE_RECHECK_MS) checkForUpdates()
