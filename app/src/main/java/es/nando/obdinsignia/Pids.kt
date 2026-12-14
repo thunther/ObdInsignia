@@ -66,7 +66,7 @@ data class CustomPid(
 object CustomPidStore {
     private const val PREFS = "obd"
     private const val KEY = "custom_pids"
-    private const val KEY_DEFAULTS = "defaults_v7"
+    private const val KEY_DEFAULTS = "defaults_v8"
 
     /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
     private val OLD_DEFAULT_COMMANDS = setOf("22336A", "223039", "2220F2", "22005C")
@@ -90,9 +90,20 @@ object CustomPidStore {
         CustomPid("Km desde cambio de FAP", "7E0", "223276", "A*65536+B*256+C", "km"),
         CustomPid("Carga batería (SOC)", "241", "2290F8", "(A*256+B)*100/32768", "%"),
         CustomPid("Corriente batería", "241", "2290FB", "(A*256+B-{A:7}*65536)/128", "A"),
-        CustomPid("Alternador (PWM)", "241", "2280B6", "(A*256+B)*100/65535", "%"),
+        CustomPid("Alternador (PWM)", "241", "2280B6", "A*100/255", "%"),
         // Identificado por el autor entre los candidatos del escáner
         CustomPid("Embrague pisado", "7E0", "221125", "{A:2}", ""),
+
+        // Módulo de frenos (EBCM, cabecera 243): pantalla «Frenos»
+        CustomPid("Pedal de freno pisado", "243", "224075", "{A:7}", ""),
+        CustomPid("Presión de freno (sensor)", "243", "224070", "A*5/255", "V"),
+        CustomPid("Ángulo de volante", "243", "224031", "(A*256+B-{A:7}*65536)*0.022", "°"),
+        CustomPid("Rueda del. izq.", "243", "224051", "A", "km/h"),
+        CustomPid("Rueda del. der.", "243", "224052", "A", "km/h"),
+        CustomPid("Rueda tras. izq.", "243", "224053", "A", "km/h"),
+        CustomPid("Rueda tras. der.", "243", "224054", "A", "km/h"),
+        CustomPid("Tensión módulo ABS", "243", "22402D", "A/15", "V"),
+        CustomPid("Tensión bomba ABS", "243", "224071", "A/15", "V"),
 
         // PIDs de la centralita GM/Opel. Datos de OBDb (https://github.com/OBDb, CC BY-SA 4.0),
         // tal como los usa OpenOBD (https://github.com/Garcy99/OpenOBD, licencia MIT).
@@ -118,6 +129,8 @@ object CustomPidStore {
         val kept = saved.filter { it.command !in OLD_DEFAULT_COMMANDS }
             // Corrección: 223279 no es la temperatura en directo del FAP sino la media durante las regeneraciones
             .map { if (it.command == "223279") it.copy(name = "Temp. media FAP en regen.", formula = "A*5-40") else it }
+            // Corrección: el PWM del alternador es de 1 byte (con 2 bytes daba ERR)
+            .map { if (it.command == "2280B6" && it.formula == "(A*256+B)*100/65535") it.copy(formula = "A*100/255") else it }
             // Corrección: en el Insignia la temperatura de aceite GM viene directa en °C (con A-40 daba -20 °C en frío)
             .map { if (it.command == "22005C" && it.formula == "A-40") it.copy(formula = "A") else it }
         val merged = kept + DEFAULTS.filter { d -> kept.none { it.command == d.command } }
