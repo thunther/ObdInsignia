@@ -168,6 +168,9 @@ class MainActivity : AppCompatActivity() {
     /** Pantalla que se está viendo: principal, FAP, batería u otros (y candidatos si se abren) */
     @Volatile private var currentScreen = SCREEN_MAIN
 
+    /** Para enviar «canbus_conectado» a las estadísticas solo una vez por arranque */
+    private var canbusReported = false
+
     /** Cuentarrevoluciones tipo reloj (marco de la casilla de RPM) y su escala: 5000 diésel / 7000 gasolina */
     private val rpmGauge by lazy { RpmGaugeDrawable(resources.displayMetrics.density) }
     @Volatile private var rpmMax = 5000
@@ -341,7 +344,9 @@ class MainActivity : AppCompatActivity() {
         unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
         candidates = CandidateStore.load(this)
         buildGrid()
-        askStatsConsent()
+        Stats.canbus = if (prefs.getBoolean(KEY_CANBUS, false)) "activado" else "desactivado"
+        // Primera vez: preguntar si es una pantalla con caja CANbus y después por las estadísticas
+        askCanbusFirstRun { askStatsConsent() }
         if (savedInstanceState == null) Stats.track("app_iniciada")
         ensureBluetooth { autoConnect() }
         startCanbusIfEnabled()
@@ -522,6 +527,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleCanbus() {
         val enable = !prefs.getBoolean(KEY_CANBUS, false)
         prefs.edit().putBoolean(KEY_CANBUS, enable).apply()
+        Stats.canbus = if (enable) "activado" else "desactivado"
         if (enable) {
             startCanbusGuarded()
             toast("Datos de la pantalla activados")
@@ -610,6 +616,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyCarData(d: TopWayCar.CarData) {
         val firstTime = d.connected && !car.connected
+        if (firstTime) {
+            Stats.canbus = "con datos"
+            if (!canbusReported) {
+                canbusReported = true
+                Stats.track("canbus_conectado")
+            }
+        }
         val unitsChanged = d.fuelUnit != car.fuelUnit ||
             d.instantConsumptionUnit != car.instantConsumptionUnit || d.avgConsumptionUnit != car.avgConsumptionUnit
         car = d
@@ -709,6 +722,48 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Estadísticas anónimas
 
     /** La primera vez pregunta si se pueden enviar estadísticas anónimas de uso. */
+    /**
+     * La primera vez que se abre la app en una pantalla de coche (TopWay o compatible) pregunta si
+     * tiene caja CANbus, para activar la lectura sin tener que ir al menú.
+     */
+    private fun askCanbusFirstRun(then: () -> Unit) {
+        if (prefs.getBoolean(KEY_CANBUS_ASKED, false)) return then()
+        prefs.edit().putBoolean(KEY_CANBUS_ASKED, true).apply()
+        if (!looksLikeHeadUnit() || prefs.getBoolean(KEY_CANBUS, false)) return then()
+        AlertDialog.Builder(this)
+            .setTitle("¿Pantalla con caja CANbus?")
+            .setMessage(
+                "Parece que la app está instalada en una pantalla de coche.\n\n" +
+                    "Si tu pantalla tiene caja CANbus, la app puede mostrar también puertas abiertas, luces, " +
+                    "temperatura exterior y otros avisos del coche.\n\n" +
+                    "Puedes cambiarlo cuando quieras en Más ⋮ → Datos de la pantalla (CANbus)."
+            )
+            .setPositiveButton("Sí, activar") { _, _ ->
+                if (!prefs.getBoolean(KEY_CANBUS, false)) toggleCanbus()
+                then()
+            }
+            .setNegativeButton("No") { _, _ -> then() }
+            .setCancelable(false)
+            .show()
+    }
+
+    /** ¿Es una pantalla de coche con el servicio o la librería de las cajas CANbus TopWay? */
+    private fun looksLikeHeadUnit(): Boolean {
+        val hasService = try {
+            packageManager.getPackageInfo("com.tw.carinfoservice", 0)
+            true
+        } catch (e: Exception) {
+            false
+        }
+        if (hasService) return true
+        return try {
+            Class.forName("android.tw.john.TWUtil", false, classLoader)
+            true
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
     private fun askStatsConsent() {
         if (!Stats.available || Stats.consent() != null) return
         AlertDialog.Builder(this)
@@ -2571,6 +2626,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         private const val KEY_CANBUS = "canbus_enabled"
+        private const val KEY_CANBUS_ASKED = "canbus_asked"
         private const val KEY_CANBUS_STARTING = "canbus_starting"
         private const val CRASH_FILE = "last_crash.txt"
         private const val UPDATE_RECHECK_MS = 30 * 60 * 1000L

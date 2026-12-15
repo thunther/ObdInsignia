@@ -24,6 +24,9 @@ object Stats {
     private const val KEY_INSTALL = "stats_install_id"
 
     private var ready = false
+
+    /** Estado del módulo CANbus de la pantalla: "desactivado", "activado" o "con datos" (se envía en cada evento) */
+    @Volatile var canbus: String = "desactivado"
     private lateinit var appCtx: Context
 
     val available: Boolean get() = BuildConfig.APTABASE_KEY.isNotBlank()
@@ -61,7 +64,8 @@ object Stats {
         try {
             val props = mutableMapOf<String, Any>(
                 "instalacion" to installId(),
-                "tienda" to BuildConfig.FLAVOR
+                "tienda" to BuildConfig.FLAVOR,
+                "canbus" to canbus
             )
             props.putAll(extra)
             Aptabase.instance.trackEvent(event, props)
