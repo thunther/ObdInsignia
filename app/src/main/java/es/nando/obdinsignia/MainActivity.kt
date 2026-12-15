@@ -1045,7 +1045,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Cuenta los N/D de cada PID. Solo cuenta si en esa vuelta el coche sí respondió a otros datos
-     * (así no se oculta todo cuando se quita el contacto). Tras [ND_TO_HIDE] seguidos se oculta.
+     * (así no se oculta la casilla entera al quitar el contacto). Tras [ND_TO_HIDE] seguidos se oculta.
      */
     private fun trackUnsupported(noData: List<CustomPid>, readings: Map<String, Double>) {
         if (readings.isEmpty()) return
@@ -1208,7 +1208,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Bloque de las 4 ruedas con la forma del coche visto desde arriba:
-     * delanteras arriba (izquierda / derecha) y traseras abajo. Ocupa todo el ancho.
+     * delanteras arriba (izquierda / derecha) y traseras abajo. Ocupa la fila entera.
      */
     private fun addWheelsBlock() {
         val block = LinearLayout(this).apply {
@@ -1475,7 +1475,7 @@ class MainActivity : AppCompatActivity() {
         val pid = customPids.firstOrNull { it.command == command }
         val formula = pid?.formula ?: TIRE_FORMULAS[command] ?: return null
         return try {
-            Formula(formula).eval(conn.query(pid?.header ?: "243", command))
+            conn.query(pid?.header ?: "243", command)?.let { Formula(formula).eval(it) }
         } catch (e: Exception) {
             null
         }
