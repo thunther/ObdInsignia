@@ -357,16 +357,13 @@ class MainActivity : AppCompatActivity() {
                         }
                         MENU_CAN_LOG -> withPassword { showCanLog() }
                         MENU_BG_WATCH -> {
-                            val on = !backgroundWatchEnabled()
-                            prefs.edit().putBoolean(KEY_BG_WATCH, on).apply()
-                            if (on) {
-                                prefs.edit().putBoolean("overlay_asked", false).apply()
+                            if (backgroundWatchEnabled()) {
+                                confirmDisableBackgroundWatch()
+                            } else {
+                                prefs.edit().putBoolean(KEY_BG_WATCH, true).putBoolean("overlay_asked", false).apply()
                                 askOverlayPermissionOnce()
+                                toast("Vigilancia en segundo plano activada: los avisos seguirán aunque uses otra app")
                             }
-                            toast(
-                                if (on) "Vigilancia en segundo plano activada: los avisos seguirán aunque uses otra app"
-                                else "Vigilancia en segundo plano desactivada"
-                            )
                         }
                         MENU_SHOW_HIDDEN -> resetUnsupported()
                     }
@@ -1407,6 +1404,32 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** Antes de desactivar la vigilancia en segundo plano, explica todo lo que se deja de vigilar. */
+    private fun confirmDisableBackgroundWatch() {
+        AlertDialog.Builder(this)
+            .setTitle("¿Desactivar la vigilancia en segundo plano?")
+            .setMessage(
+                "Si la desactivas, cuando uses otra app (navegador, música…) nando_OBD2 dejará de leer el coche " +
+                    "y Android podrá cerrarla en cualquier momento. Mientras no esté a la vista NO recibirás:\n\n" +
+                    "🛢️ Avisos de presión y nivel de aceite\n" +
+                    "🌡️ Aviso de posible avería del termostato\n" +
+                    "🛞 Avisos de posible pinchazo o baja presión de una rueda\n" +
+                    "🔥 Avisos de regeneración del FAP (inicio, fin o interrupción)\n" +
+                    "☃️ Aviso de temperatura exterior baja (posible hielo, menos de 3 °C)\n" +
+                    "🥵 Avisos de calor exterior (más de 36 °C y conducción suave por encima de 40 °C)\n" +
+                    "🥶 Mensajes de calentamiento del motor (frío, templando, temperatura óptima)\n" +
+                    "🔔 Pitidos y ventanas flotantes de todos esos avisos\n\n" +
+                    "Con la app abierta en pantalla todo sigue funcionando igual. Puedes volver a activarla en Más ⋮."
+            )
+            .setPositiveButton("Desactivar") { _, _ ->
+                prefs.edit().putBoolean(KEY_BG_WATCH, false).apply()
+                MonitorService.stop(this)
+                toast("Vigilancia en segundo plano desactivada")
+            }
+            .setNegativeButton("Mantener activada", null)
+            .show()
     }
 
     /** Ventana flotante si la app está minimizada (y se tiene el permiso). */
