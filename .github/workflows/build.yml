@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -24,6 +26,8 @@ jobs:
           ./gradlew assembleGithubDebug
       - name: Renombrar APK
         run: mv app/build/outputs/apk/github/debug/app-github-debug.apk nando_OBD2.apk
+      - name: Novedades
+        run: git log -1 --no-merges --format=%B | grep -v '^#' > novedades.txt
       - name: Publicar en Releases
         uses: softprops/action-gh-release@v2
         with:
@@ -31,4 +35,4 @@ jobs:
           name: nando_OBD2 v1.0.${{ github.run_number }}
           files: nando_OBD2.apk
           make_latest: true
-          body: ${{ github.event.head_commit.message }}
+          body_path: novedades.txt
