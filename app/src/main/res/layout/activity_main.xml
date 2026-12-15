@@ -73,6 +73,21 @@
             android:textColor="#FFFFFF"
             android:textSize="12sp"
             android:textStyle="bold" />
+
+        <!-- Luces (de la caja CANbus de la pantalla): solo se ve si el CANbus está activado -->
+        <TextView
+            android:id="@+id/lampLights"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:paddingStart="10dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="3dp"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Avisos del coche (pantalla TopWay): puertas, cinturón, freno de mano… -->

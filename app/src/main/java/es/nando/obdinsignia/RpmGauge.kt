@@ -23,7 +23,8 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
             field = v.coerceIn(0f, 1f)
             invalidateSelf()
         }
-    var redZone = false
+    /** Color de la barra (verde, amarillo o rojo según las rpm y la temperatura del motor) */
+    var barColor = 0xFF4CAF50.toInt()
         set(v) {
             field = v
             invalidateSelf()
@@ -65,7 +66,7 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
             val pm = PathMeasure(path, false)
             part.reset()
             pm.getSegment(0f, pm.length * fraction, part, true)
-            bar.color = if (redZone) 0xFFFF3B30.toInt() else 0xFFFF9800.toInt()
+            bar.color = barColor
             canvas.drawPath(part, bar)
         }
     }
@@ -80,6 +81,56 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
  * Escala del cuentarrevoluciones: empieza en 5000 (diésel). Si alguna vez se pasa de 5000 rpm
  * cambia a 7000 (gasolina) y la mantiene un mes desde la última vez que se superó.
  */
+object RpmZones {
+    const val GREEN = 0xFF4CAF50.toInt()
+    const val YELLOW = 0xFFFFC107.toInt()
+    const val RED = 0xFFFF3B30.toInt()
+
+    /**
+     * Límites (amarillo desde, rojo desde) según la temperatura del refrigerante, para la escala diésel (5000).
+     * En la escala de gasolina (7000) se multiplican por 1,4.
+     *  - Frío (< 50 °C): amarillo a partir de 2000, rojo a partir de 2500
+     *  - Tibio (50–59 °C): amarillo a partir de 2125, rojo a partir de 2725
+     *  - Templado (60–69 °C): amarillo a partir de 2250, rojo a partir de 2950
+     *  - Caliente (≥ 70 °C o sin dato): amarillo a partir de 2500, rojo a partir de 3400
+     */
+    fun limits(coolant: Double?, scaleMax: Int): Pair<Double, Double> {
+        val (y, r) = when {
+            coolant == null -> 2500.0 to 3400.0
+            coolant < 50 -> 2000.0 to 2500.0
+            coolant < 60 -> 2125.0 to 2725.0
+            coolant < 70 -> 2250.0 to 2950.0
+            else -> 2500.0 to 3400.0
+        }
+        val k = scaleMax / 5000.0
+        return y * k to r * k
+    }
+
+    fun color(rpm: Double, coolant: Double?, scaleMax: Int): Int {
+        val (y, r) = limits(coolant, scaleMax)
+        return when {
+            rpm > r -> RED
+            rpm > y -> YELLOW
+            else -> GREEN
+        }
+    }
+}
+
+/** Reloj del refrigerante: escala de 40 a 120 °C. Azul hasta 75, verde de 76 a 98 y rojo por encima. */
+object CoolantGauge {
+    const val MIN = 40.0
+    const val MAX = 120.0
+    const val BLUE = 0xFF2196F3.toInt()
+
+    fun fraction(t: Double) = ((t - MIN) / (MAX - MIN)).toFloat()
+
+    fun color(t: Double): Int = when {
+        t <= 75 -> BLUE
+        t <= 98 -> RpmZones.GREEN
+        else -> RpmZones.RED
+    }
+}
+
 object RpmScale {
     private const val PREFS = "obd"
     private const val KEY_UNTIL = "rpm_scale_7k_until"

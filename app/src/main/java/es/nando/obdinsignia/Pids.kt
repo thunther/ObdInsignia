@@ -69,6 +69,8 @@ object CustomPidStore {
     private const val KEY_DEFAULTS = "defaults_v8"
 
     /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
+    private val WHEEL_COMMANDS = setOf("224051", "224052", "224053", "224054")
+
     private val OLD_DEFAULT_COMMANDS = setOf("22336A", "223039", "2220F2", "22005C")
 
     /**
@@ -98,10 +100,10 @@ object CustomPidStore {
         CustomPid("Pedal de freno pisado", "243", "224075", "{A:7}", ""),
         CustomPid("Presión de freno (sensor)", "243", "224070", "A*5/255", "V"),
         CustomPid("Ángulo de volante", "243", "224031", "(A*256+B-{A:7}*65536)*0.022", "°"),
-        CustomPid("Rueda del. izq.", "243", "224051", "A", "km/h"),
-        CustomPid("Rueda del. der.", "243", "224052", "A", "km/h"),
-        CustomPid("Rueda tras. izq.", "243", "224053", "A", "km/h"),
-        CustomPid("Rueda tras. der.", "243", "224054", "A", "km/h"),
+        CustomPid("Rueda del. izq.", "243", "224051", "A/1.5", "km/h"),
+        CustomPid("Rueda del. der.", "243", "224052", "A/1.5", "km/h"),
+        CustomPid("Rueda tras. izq.", "243", "224053", "A/1.5", "km/h"),
+        CustomPid("Rueda tras. der.", "243", "224054", "A/1.5", "km/h"),
         CustomPid("Tensión módulo ABS", "243", "22402D", "A/15", "V"),
         CustomPid("Tensión bomba ABS", "243", "224071", "A/15", "V"),
 
@@ -123,21 +125,31 @@ object CustomPidStore {
     fun load(ctx: Context): List<CustomPid> {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val saved = readSaved(ctx)
-        if (prefs.getBoolean(KEY_DEFAULTS, false)) return saved
+
+        // Las correcciones de fórmulas se aplican siempre (no dependen de la versión de los PIDs de fábrica)
+        val fixed = applyFixes(saved)
+        if (prefs.getBoolean(KEY_DEFAULTS, false)) {
+            if (fixed != saved) save(ctx, fixed)
+            return fixed
+        }
 
         // Al actualizar: quitamos los PIDs antiguos y añadimos los nuevos que no estén ya
-        val kept = saved.filter { it.command !in OLD_DEFAULT_COMMANDS }
-            // Corrección: 223279 no es la temperatura en directo del FAP sino la media durante las regeneraciones
-            .map { if (it.command == "223279") it.copy(name = "Temp. media FAP en regen.", formula = "A*5-40") else it }
-            // Corrección: el PWM del alternador es de 1 byte (con 2 bytes daba ERR)
-            .map { if (it.command == "2280B6" && it.formula == "(A*256+B)*100/65535") it.copy(formula = "A*100/255") else it }
-            // Corrección: en el Insignia la temperatura de aceite GM viene directa en °C (con A-40 daba -20 °C en frío)
-            .map { if (it.command == "22005C" && it.formula == "A-40") it.copy(formula = "A") else it }
+        val kept = fixed.filter { it.command !in OLD_DEFAULT_COMMANDS }
         val merged = kept + DEFAULTS.filter { d -> kept.none { it.command == d.command } }
         save(ctx, merged)
         prefs.edit().putBoolean(KEY_DEFAULTS, true).apply()
         return merged
     }
+
+    private fun applyFixes(list: List<CustomPid>): List<CustomPid> = list
+        // 223279 no es la temperatura en directo del FAP sino la media durante las regeneraciones
+        .map { if (it.command == "223279" && it.formula != "A*5-40") it.copy(name = "Temp. media FAP en regen.", formula = "A*5-40") else it }
+        // El PWM del alternador es de 1 byte (con 2 bytes daba ERR)
+        .map { if (it.command == "2280B6" && it.formula == "(A*256+B)*100/65535") it.copy(formula = "A*100/255") else it }
+        // La velocidad de las ruedas va en pasos de 1/1,5 km/h (a 100 km/h el módulo da 150)
+        .map { if (it.command in WHEEL_COMMANDS && it.formula == "A") it.copy(formula = "A/1.5") else it }
+        // En el Insignia la temperatura de aceite GM viene directa en °C (con A-40 daba -20 °C en frío)
+        .map { if (it.command == "22005C" && it.formula == "A-40") it.copy(formula = "A") else it }
 
     private fun readSaved(ctx: Context): List<CustomPid> {
         val json = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return emptyList()

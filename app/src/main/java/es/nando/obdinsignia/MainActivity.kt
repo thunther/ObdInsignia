@@ -70,6 +70,8 @@ class MainActivity : AppCompatActivity() {
     private enum class Lamp { UNKNOWN, OK, ALERT }
     private lateinit var lampOilPressure: TextView
     private lateinit var lampOilLevel: TextView
+    private lateinit var lampLights: TextView
+    private var lightsState: Boolean? = null
     private val lampAnimators = HashMap<TextView, ObjectAnimator>()
 
     @Volatile private var customPids: List<CustomPid> = emptyList()
@@ -166,8 +168,26 @@ class MainActivity : AppCompatActivity() {
     /** Pantalla que se está viendo: principal, FAP, batería u otros (y candidatos si se abren) */
     @Volatile private var currentScreen = SCREEN_MAIN
 
+    /** Textos pequeños de las casillas (para conservarlos al cambiar de pestaña) */
+    private val hints = mutableMapOf<String, String>()
+
+    /** Termostato: si ya pasó de 75 °C en este viaje, último aviso y última lectura (cada 2 min) */
+    @Volatile private var thermoReached75 = false
+    /** Última temperatura del refrigerante conocida (para los colores del cuentarrevoluciones) */
+    @Volatile private var lastCoolantTemp: Double? = null
+    private var rpmTileRed = false
+    @Volatile private var thermostatAlert: String? = null
+    @Volatile private var lastCoolantRead = 0L
+    @Volatile private var lastBannerActive = false
+    @Volatile private var lastBannerSoot: Double? = null
+
+    /** Para enviar «canbus_conectado» a las estadísticas solo una vez por arranque */
+    private var canbusReported = false
+
     /** Cuentarrevoluciones tipo reloj (marco de la casilla de RPM) y su escala: 5000 diésel / 7000 gasolina */
     private val rpmGauge by lazy { RpmGaugeDrawable(resources.displayMetrics.density) }
+    /** Reloj (marco) de la temperatura del refrigerante */
+    private val coolantGauge by lazy { RpmGaugeDrawable(resources.displayMetrics.density) }
     @Volatile private var rpmMax = 5000
 
     /** Casillas que se ven en la principal (además de en su sección) */
@@ -257,6 +277,7 @@ class MainActivity : AppCompatActivity() {
         }
         lampOilPressure.setOnClickListener { showVehicleSettings() }
         lampOilLevel = findViewById(R.id.lampOilLevel)
+        lampLights = findViewById(R.id.lampLights)
         resetOilLamps()
         oilPressureSource = LampSource.load(prefs, "oil_pressure")
         regenBanner = findViewById(R.id.regenBanner)
@@ -338,7 +359,9 @@ class MainActivity : AppCompatActivity() {
         unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
         candidates = CandidateStore.load(this)
         buildGrid()
-        askStatsConsent()
+        Stats.canbus = if (prefs.getBoolean(KEY_CANBUS, false)) "activado" else "desactivado"
+        // Primera vez: preguntar si es una pantalla con caja CANbus y después por las estadísticas
+        askCanbusFirstRun { askStatsConsent() }
         if (savedInstanceState == null) Stats.track("app_iniciada")
         ensureBluetooth { autoConnect() }
         startCanbusIfEnabled()
@@ -391,7 +414,11 @@ class MainActivity : AppCompatActivity() {
             if (!hiddenByVehicle(c) && !isUnsupported(c)) list.add(TileDef(c.key, c.name, c.unit, c, homeOf(c.key, customHome(c))))
         }
         for (p in StandardPids.ALL) {
-            val unit = if (p.key == "rpm") "rpm · 0–$rpmMax" else p.unit
+            val unit = when (p.key) {
+                "rpm" -> "rpm · 0–$rpmMax"
+                "coolant" -> "°C · 40–120"
+                else -> p.unit
+            }
             list.add(TileDef(p.key, p.label, unit, null, homeOf(p.key, SCREEN_OTHER)))
         }
         list.add(TileDef(KEY_VOLT, "Batería", "V", null, homeOf(KEY_VOLT, SCREEN_BAT)))
@@ -519,6 +546,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleCanbus() {
         val enable = !prefs.getBoolean(KEY_CANBUS, false)
         prefs.edit().putBoolean(KEY_CANBUS, enable).apply()
+        Stats.canbus = if (enable) "activado" else "desactivado"
         if (enable) {
             startCanbusGuarded()
             toast("Datos de la pantalla activados")
@@ -585,11 +613,35 @@ class MainActivity : AppCompatActivity() {
         carBanner.visibility = View.GONE
         lampStates.remove(lampOilPressure)
         setLamp(lampOilPressure, "PRESIÓN ACEITE", Lamp.UNKNOWN)
+        setLightsLamp(null)
         buildGrid()
+    }
+
+    /** Testigo de luces: azul encendidas, gris apagadas; oculto si la caja no lo informa. */
+    private fun setLightsLamp(on: Boolean?) = runOnUiThread {
+        if (on == lightsState && (on == null) == (lampLights.visibility == View.GONE)) return@runOnUiThread
+        lightsState = on
+        if (on == null) {
+            lampLights.visibility = View.GONE
+            return@runOnUiThread
+        }
+        lampLights.visibility = View.VISIBLE
+        lampLights.text = if (on) "● LUCES" else "○ LUCES"
+        lampLights.background = GradientDrawable().apply {
+            setColor(if (on) 0xFF1E88E5.toInt() else 0xFF5A5A5A.toInt())
+            cornerRadius = dp(10).toFloat()
+        }
     }
 
     private fun applyCarData(d: TopWayCar.CarData) {
         val firstTime = d.connected && !car.connected
+        if (firstTime) {
+            Stats.canbus = "con datos"
+            if (!canbusReported) {
+                canbusReported = true
+                Stats.track("canbus_conectado")
+            }
+        }
         val unitsChanged = d.fuelUnit != car.fuelUnit ||
             d.instantConsumptionUnit != car.instantConsumptionUnit || d.avgConsumptionUnit != car.avgConsumptionUnit
         car = d
@@ -607,6 +659,8 @@ class MainActivity : AppCompatActivity() {
                 setLamp(lampOilPressure, "PRESIÓN ACEITE", if (warning) Lamp.ALERT else Lamp.OK)
             }
         }
+
+        setLightsLamp(d.headlight)
 
         fun f(v: Float?, decimals: Int) = fmt(v?.toDouble(), decimals)
         show("car_temp", f(d.ambientTemp, 1), d.ambientTemp?.let { if (it <= 3f) COLOR_BLUE else Color.WHITE } ?: Color.WHITE)
@@ -687,6 +741,48 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Estadísticas anónimas
 
     /** La primera vez pregunta si se pueden enviar estadísticas anónimas de uso. */
+    /**
+     * La primera vez que se abre la app en una pantalla de coche (TopWay o compatible) pregunta si
+     * tiene caja CANbus, para activar la lectura sin tener que ir al menú.
+     */
+    private fun askCanbusFirstRun(then: () -> Unit) {
+        if (prefs.getBoolean(KEY_CANBUS_ASKED, false)) return then()
+        prefs.edit().putBoolean(KEY_CANBUS_ASKED, true).apply()
+        if (!looksLikeHeadUnit() || prefs.getBoolean(KEY_CANBUS, false)) return then()
+        AlertDialog.Builder(this)
+            .setTitle("¿Pantalla con caja CANbus?")
+            .setMessage(
+                "Parece que la app está instalada en una pantalla de coche.\n\n" +
+                    "Si tu pantalla tiene caja CANbus, la app puede mostrar también puertas abiertas, luces, " +
+                    "temperatura exterior y otros avisos del coche.\n\n" +
+                    "Puedes cambiarlo cuando quieras en Más ⋮ → Datos de la pantalla (CANbus)."
+            )
+            .setPositiveButton("Sí, activar") { _, _ ->
+                if (!prefs.getBoolean(KEY_CANBUS, false)) toggleCanbus()
+                then()
+            }
+            .setNegativeButton("No") { _, _ -> then() }
+            .setCancelable(false)
+            .show()
+    }
+
+    /** ¿Es una pantalla de coche con el servicio o la librería de las cajas CANbus TopWay? */
+    private fun looksLikeHeadUnit(): Boolean {
+        val hasService = try {
+            packageManager.getPackageInfo("com.tw.carinfoservice", 0)
+            true
+        } catch (e: Exception) {
+            false
+        }
+        if (hasService) return true
+        return try {
+            Class.forName("android.tw.john.TWUtil", false, classLoader)
+            true
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
     private fun askStatsConsent() {
         if (!Stats.available || Stats.consent() != null) return
         AlertDialog.Builder(this)
@@ -1017,12 +1113,24 @@ class MainActivity : AppCompatActivity() {
             val m = dp(6)
             setMargins(m, m, m, m)
         }
-        if (key == "rpm") tile.root.foreground = rpmGauge
+        if (key == "rpm") {
+            tile.root.foreground = rpmGauge
+            rpmTileRed = false
+        }
+        if (key == "coolant") tile.root.foreground = coolantGauge
         grid.addView(tile.root, lp)
         tiles[key] = tile
+        hints[key]?.let { setHintView(tile, it) }
     }
 
     private inner class Tile(label: String, unit: String, initial: String, isCustom: Boolean) {
+        /** Texto pequeño bajo la unidad (consejos según el valor) */
+        val hintView: TextView = TextView(this@MainActivity).apply {
+            textSize = 12f
+            setTextColor(0xFFFFD54F.toInt())
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
         val valueView: TextView = TextView(this@MainActivity).apply {
             text = initial
             textSize = 44f
@@ -1041,6 +1149,7 @@ class MainActivity : AppCompatActivity() {
             addView(makeText(label, 16f, 0xFFFF9800.toInt()))
             addView(valueView)
             addView(makeText(unit, 14f, 0xFFAAAAAA.toInt()))
+            addView(hintView)
         }
     }
 
@@ -1049,6 +1158,43 @@ class MainActivity : AppCompatActivity() {
         textSize = size
         setTextColor(color)
         gravity = Gravity.CENTER
+    }
+
+    /** Pone (o quita, con null) el texto pequeño de una casilla. */
+    private fun showHint(key: String, hint: String?) = runOnUiThread {
+        if (hint == null) hints.remove(key) else hints[key] = hint
+        tiles[key]?.let { setHintView(it, hint) }
+    }
+
+    private fun setHintView(tile: Tile, hint: String?) {
+        tile.hintView.text = hint ?: ""
+        tile.hintView.visibility = if (hint == null) View.GONE else View.VISIBLE
+    }
+
+    /** Consejo según la temperatura del refrigerante. */
+    private fun coolantHint(t: Double?): String? = when {
+        t == null -> null
+        t < 50 -> "Dale suave, que estoy frío"
+        t < 60 -> "Ya estoy templado, sigue suave"
+        t < 70 -> "Ya empiezas a tener calefacción"
+        t <= 85 -> "Temperatura óptima para circular en cualquier régimen"
+        else -> null
+    }
+
+    /**
+     * Vigilancia del termostato: si el motor pasó de 75 °C y después baja de 70 °C con el motor en marcha,
+     * el termostato probablemente se queda abierto. Se comprueba cada 2 minutos aunque no se vea la casilla.
+     */
+    private fun checkThermostat(temp: Double?, rpm: Double?) {
+        if (temp == null) return
+        if (temp > 75) thermoReached75 = true
+        val running = rpm == null || rpm > 500
+        if (thermoReached75 && temp < 70 && running && thermostatAlert == null) {
+            thermostatAlert = "⚠ Posible avería del termostato · el motor estaba a más de 75 °C y ha bajado a ${temp.toInt()} °C"
+            notifyUser("Posible avería del termostato", "El refrigerante pasó de 75 °C y ha bajado a ${temp.toInt()} °C con el motor en marcha. Revisa el termostato.")
+            Stats.track("aviso_termostato", mapOf("temp" to temp.toInt()))
+            updateBanner(lastBannerActive, lastBannerSoot)
+        }
     }
 
     private fun show(key: String, text: String, color: Int = Color.WHITE) = runOnUiThread {
@@ -1081,6 +1227,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Mueve el marco del refrigerante: azul hasta 75 °C, verde hasta 98 °C, rojo por encima. */
+    private fun updateCoolantGauge(t: Double?) = runOnUiThread {
+        if (t == null) {
+            coolantGauge.fraction = 0f
+            return@runOnUiThread
+        }
+        coolantGauge.fraction = CoolantGauge.fraction(t)
+        coolantGauge.barColor = CoolantGauge.color(t)
+    }
+
     /** Mueve la aguja del marco de RPM y cambia de escala (5000 → 7000) si hace falta. */
     private fun updateRpmGauge(rpm: Double?) {
         val max = RpmScale.max(this, rpm)
@@ -1091,7 +1247,17 @@ class MainActivity : AppCompatActivity() {
             }
             val v = rpm ?: 0.0
             rpmGauge.fraction = (v / max).toFloat()
-            rpmGauge.redZone = v > max * 0.85
+            val c = RpmZones.color(v, lastCoolantTemp, max)
+            rpmGauge.barColor = c
+            // En rojo también se pone roja la casilla entera
+            val red = c == RpmZones.RED
+            if (red != rpmTileRed) {
+                rpmTileRed = red
+                tiles["rpm"]?.root?.background = GradientDrawable().apply {
+                    setColor(if (red) 0xFFB71C1C.toInt() else 0xFF1E1E1E.toInt())
+                    cornerRadius = dp(14).toFloat()
+                }
+            }
         }
     }
 
@@ -1233,6 +1399,9 @@ class MainActivity : AppCompatActivity() {
                 val baroKpa = readNumber(conn, "0133") { it.getOrNull(0)?.toDouble() } ?: 101.3
                 setStatus("Conectado · $protocol")
                 Stats.track("obd_conectado", mapOf("protocolo" to protocol.take(40)))
+                thermoReached75 = false
+                thermostatAlert = null
+                lastCoolantRead = 0L
                 runOnUiThread { askNotificationPermissionOnce() }
                 pollLoop(conn, baroKpa)
             } catch (e: CancellationException) {
@@ -1285,11 +1454,39 @@ class MainActivity : AppCompatActivity() {
             }
 
             // Datos estándar: solo los que están a la vista, así el resto se refresca antes
+            var coolantNow: Double? = null
+            var rpmNow: Double? = null
             for (p in StandardPids.ALL) {
                 if (!isVisible(p.key, SCREEN_OTHER)) continue
                 val v = readNumber(conn, p.command, p.calc)
                 show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
-                if (p.key == "rpm") updateRpmGauge(v)
+                if (p.key == "rpm") {
+                    updateRpmGauge(v)
+                    rpmNow = v
+                }
+                if (p.key == "coolant") {
+                    coolantNow = v
+                    if (v != null) lastCoolantTemp = v
+                    updateCoolantGauge(v)
+                    showHint("coolant", coolantHint(v))
+                }
+            }
+            // Termostato: la temperatura se vigila al menos cada 2 minutos aunque la casilla no esté a la vista
+            val nowMs = System.currentTimeMillis()
+            if (coolantNow == null && nowMs - lastCoolantRead >= 120_000) {
+                val coolant = StandardPids.ALL.first { it.key == "coolant" }
+                coolantNow = readNumber(conn, coolant.command, coolant.calc)
+                coolantNow?.let { lastCoolantTemp = it }
+                if (rpmNow == null) {
+                    val rpmPid = StandardPids.ALL.first { it.key == "rpm" }
+                    rpmNow = readNumber(conn, rpmPid.command, rpmPid.calc)
+                }
+                showHint("coolant", coolantHint(coolantNow))
+            }
+            if (coolantNow != null) {
+                if (nowMs - lastCoolantRead >= 120_000) checkThermostat(coolantNow, rpmNow)
+                else if (coolantNow > 75) thermoReached75 = true
+                if (nowMs - lastCoolantRead >= 120_000) lastCoolantRead = nowMs
             }
             if (isVisible(KEY_VOLT, SCREEN_BAT)) {
                 val volts = conn.readVoltage()
@@ -1468,10 +1665,17 @@ class MainActivity : AppCompatActivity() {
 
     /** Franja de aviso encima de las casillas. */
     private fun updateBanner(active: Boolean, soot: Double?) = runOnUiThread {
+        lastBannerActive = active
+        lastBannerSoot = soot
         val recent = lastRegenEvent?.takeIf { System.currentTimeMillis() - it.second < 60_000 }
         val message: String?
         val bannerColor: Int
+        val thermo = thermostatAlert
         when {
+            thermo != null && !active -> {
+                message = thermo
+                bannerColor = COLOR_RED
+            }
             active -> {
                 message = "🔥 Regenerando el FAP · sigue conduciendo y no apagues el motor"
                 bannerColor = COLOR_ORANGE
@@ -2549,6 +2753,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         private const val KEY_CANBUS = "canbus_enabled"
+        private const val KEY_CANBUS_ASKED = "canbus_asked"
         private const val KEY_CANBUS_STARTING = "canbus_starting"
         private const val CRASH_FILE = "last_crash.txt"
         private const val UPDATE_RECHECK_MS = 30 * 60 * 1000L

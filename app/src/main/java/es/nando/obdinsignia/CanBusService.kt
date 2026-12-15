@@ -80,6 +80,7 @@ class CanBusService : Service() {
             doorRearRight = b.doorRearRight ?: a.doorRearRight,
             boot = b.boot ?: a.boot,
             hood = b.hood ?: a.hood,
+            headlight = b.headlight ?: a.headlight,
             ambientTemp = b.ambientTemp ?: a.ambientTemp,
             speed = b.speed ?: a.speed,
             volt = b.volt ?: a.volt
@@ -115,6 +116,8 @@ class CanBusService : Service() {
                 if (v in 5f..20f) canData = canData.copy(connected = true, volt = v)
             }
             TwCanBus.MSG_GM -> when (arg1) {
+                // Luces de cruce/posición: byte 0, bit 7
+                0x04 -> if (b.isNotEmpty()) canData = canData.copy(connected = true, headlight = (b[0] and 0x80) != 0)
                 0x31 -> if (b.size > 2) {
                     val t = signed(b[2])
                     if (t in -39..79) canData = canData.copy(connected = true, ambientTemp = t.toFloat())

@@ -108,6 +108,7 @@ class TwCanBus(
             }
             requestGm(0x31)
             main.postDelayed({ requestGm(0x32) }, 250)
+            main.postDelayed({ requestGm(0x04) }, 500)   // estado de las luces
             main.postDelayed(this, REQUEST_MS)
         }
     }
