@@ -197,6 +197,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var thermoReached75 = false
     /** Etapa de calentamiento ya anunciada en este viaje (-1 = ninguna, 0 frío, 1 templando, 2 óptima) */
     @Volatile private var coolantStage = -1
+    @Volatile private var lastBgCoolantRead = 0L
     /** Última temperatura del refrigerante conocida (para los colores del cuentarrevoluciones) */
     @Volatile private var lastCoolantTemp: Double? = null
     private var rpmTileRed = false
@@ -449,7 +450,7 @@ class MainActivity : AppCompatActivity() {
     private fun allTiles(): List<TileDef> {
         val list = mutableListOf<TileDef>()
         for (c in customPids) {
-            if (!hiddenByVehicle(c) && !isUnsupported(c)) list.add(TileDef(c.key, c.name, c.unit, c, homeOf(c.key, customHome(c))))
+            if (!hiddenByVehicle(c) && !isUnsupported(c)) list.add(TileDef(c.key, c.name, gaugeSpec(c.key, c.command)?.unit ?: c.unit, c, homeOf(c.key, customHome(c))))
         }
         for (p in StandardPids.ALL) {
             val unit = when (p.key) {
@@ -459,7 +460,7 @@ class MainActivity : AppCompatActivity() {
             }
             list.add(TileDef(p.key, p.label, unit, null, homeOf(p.key, SCREEN_OTHER)))
         }
-        list.add(TileDef(KEY_VOLT, "Batería", "V", null, homeOf(KEY_VOLT, SCREEN_BAT)))
+        list.add(TileDef(KEY_VOLT, "Batería", "V · 9–15", null, homeOf(KEY_VOLT, SCREEN_BAT)))
         list.add(TileDef(KEY_BOOST, "Turbo", "bar", null, homeOf(KEY_BOOST, SCREEN_OTHER)))
         // Datos de la caja CANbus de la pantalla (solo si es una TopWay)
         if (car.connected) for (t in carTiles()) list.add(TileDef(t.key, t.label, t.unit, null, homeOf(t.key, SCREEN_OTHER)))
@@ -1173,6 +1174,9 @@ class MainActivity : AppCompatActivity() {
             rpmTileRed = false
         }
         if (key == "coolant") tile.root.foreground = coolantGauge
+        gaugeSpec(key, custom?.command)?.let {
+            tile.root.foreground = gauges.getOrPut(key) { RpmGaugeDrawable(resources.displayMetrics.density) }
+        }
         grid.addView(tile.root, lp)
         tiles[key] = tile
         applyTileBackground(key, tile)
@@ -1372,10 +1376,11 @@ class MainActivity : AppCompatActivity() {
             t < 70 -> 1
             else -> 2
         }
-        if (stage <= coolantStage) return
+        // Solo se anuncia con la app minimizada; cada etapa una vez por viaje.
+        // Al minimizar se anuncia la etapa actual aunque ya se hubiera visto en pantalla.
+        if (!inBackground || stage <= coolantStage) return
         val first = coolantStage < 0
         coolantStage = stage
-        if (!inBackground) return
         val (title, text) = TempMessages.popup(stage, t.toInt())
         when (stage) {
             0 -> popup("🥶", title, text, COLOR_BLUE_DARK)
@@ -1442,6 +1447,52 @@ class MainActivity : AppCompatActivity() {
                 else -> Color.WHITE
             }
             else -> Color.WHITE
+        }
+    }
+
+    /** Reloj (marco) de una casilla: escala y color según el valor. */
+    private class GaugeSpec(val min: Double, val max: Double, val unit: String, val color: (Double) -> Int)
+
+    private fun gaugeSpec(key: String, command: String?): GaugeSpec? = when {
+        key == KEY_VOLT -> GaugeSpec(9.0, 15.0, "V · 9–15") { v ->
+            if (v < 11.9 || v > 14.2) RpmZones.RED else RpmZones.GREEN
+        }
+        command == "22303A" -> GaugeSpec(0.0, 700.0, "°C · 0–700") { v ->   // temperatura de escape
+            when {
+                v > 500 -> RpmZones.RED
+                v > 450 -> RpmZones.YELLOW
+                else -> RpmZones.GREEN
+            }
+        }
+        command == "223275" -> GaugeSpec(0.0, 100.0, "% · 0–100") { v ->    // saturación FAP
+            when {
+                v >= 80 -> RpmZones.RED
+                v >= 70 -> RpmZones.YELLOW
+                else -> RpmZones.GREEN
+            }
+        }
+        command == "223273" -> GaugeSpec(0.0, 20.0, "kPa · 0–20") { v ->    // presión diferencial FAP
+            when {
+                v >= 14 -> RpmZones.RED
+                v >= 10 -> RpmZones.YELLOW
+                else -> RpmZones.GREEN
+            }
+        }
+        else -> null
+    }
+
+    private val gauges = mutableMapOf<String, RpmGaugeDrawable>()
+
+    private fun updateGauge(key: String, command: String?, v: Double?) {
+        val spec = gaugeSpec(key, command) ?: return
+        runOnUiThread {
+            val g = gauges[key] ?: return@runOnUiThread
+            if (v == null) {
+                g.fraction = 0f
+                return@runOnUiThread
+            }
+            g.fraction = ((v - spec.min) / (spec.max - spec.min)).toFloat()
+            g.barColor = spec.color(v)
         }
     }
 
@@ -1692,7 +1743,9 @@ class MainActivity : AppCompatActivity() {
             }
             // Termostato: la temperatura se vigila al menos cada 2 minutos aunque la casilla no esté a la vista
             val nowMs = System.currentTimeMillis()
-            if (coolantNow == null && nowMs - lastCoolantRead >= 120_000) {
+            // (con la app minimizada se lee cada 30 s para los avisos de calentamiento)
+            if (coolantNow == null && (nowMs - lastCoolantRead >= 120_000 || (inBackground && nowMs - lastBgCoolantRead >= 30_000))) {
+                lastBgCoolantRead = nowMs
                 val coolant = StandardPids.ALL.first { it.key == "coolant" }
                 coolantNow = readNumber(conn, coolant.command, coolant.calc)
                 coolantNow?.let { lastCoolantTemp = it }
@@ -1711,6 +1764,7 @@ class MainActivity : AppCompatActivity() {
             if (isVisible(KEY_VOLT, SCREEN_BAT)) {
                 val volts = conn.readVoltage()
                 show(KEY_VOLT, fmt(volts, 1), colorFor(KEY_VOLT, volts))
+                updateGauge(KEY_VOLT, null, volts)
             }
             if (isVisible(KEY_BOOST, SCREEN_OTHER)) {
                 // Presión del turbo = presión absoluta del colector (MAP) - presión atmosférica
@@ -1742,6 +1796,7 @@ class MainActivity : AppCompatActivity() {
                     "ERR"
                 }
                 show(c.key, text, colorForCustom(c, value))
+                updateGauge(c.key, c.command, value)
                 value?.let { readings[c.command] = it }
             }
 
