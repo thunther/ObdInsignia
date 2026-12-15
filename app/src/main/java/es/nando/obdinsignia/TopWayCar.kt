@@ -31,6 +31,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
         val doorRearRight: Boolean? = null,
         val boot: Boolean? = null,
         val hood: Boolean? = null,
+        val headlight: Boolean? = null,
         val reverse: Boolean? = null,
         val handbrake: Boolean? = null,
         val driverBelt: Boolean? = null,
@@ -53,7 +54,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
             putBoolean("connected", connected)
             putFlag("oil", oilWarning)
             putFlag("dfl", doorFrontLeft); putFlag("dfr", doorFrontRight)
-            putFlag("drl", doorRearLeft); putFlag("drr", doorRearRight); putFlag("boot", boot); putFlag("hood", hood)
+            putFlag("drl", doorRearLeft); putFlag("drr", doorRearRight); putFlag("boot", boot); putFlag("hood", hood); putFlag("hl", headlight)
             putFlag("rev", reverse); putFlag("hb", handbrake)
             putFlag("belt1", driverBelt); putFlag("belt2", passengerBelt)
             putFlag("wash", washerWarning); putFlag("volt", voltageWarning)
@@ -75,7 +76,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
                 connected = b.getBoolean("connected"),
                 oilWarning = b.flag("oil"),
                 doorFrontLeft = b.flag("dfl"), doorFrontRight = b.flag("dfr"),
-                doorRearLeft = b.flag("drl"), doorRearRight = b.flag("drr"), boot = b.flag("boot"), hood = b.flag("hood"),
+                doorRearLeft = b.flag("drl"), doorRearRight = b.flag("drr"), boot = b.flag("boot"), hood = b.flag("hood"), headlight = b.flag("hl"),
                 reverse = b.flag("rev"), handbrake = b.flag("hb"),
                 driverBelt = b.flag("belt1"), passengerBelt = b.flag("belt2"),
                 washerWarning = b.flag("wash"), voltageWarning = b.flag("volt"),

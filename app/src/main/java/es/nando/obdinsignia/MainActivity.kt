@@ -70,6 +70,8 @@ class MainActivity : AppCompatActivity() {
     private enum class Lamp { UNKNOWN, OK, ALERT }
     private lateinit var lampOilPressure: TextView
     private lateinit var lampOilLevel: TextView
+    private lateinit var lampLights: TextView
+    private var lightsState: Boolean? = null
     private val lampAnimators = HashMap<TextView, ObjectAnimator>()
 
     @Volatile private var customPids: List<CustomPid> = emptyList()
@@ -257,6 +259,7 @@ class MainActivity : AppCompatActivity() {
         }
         lampOilPressure.setOnClickListener { showVehicleSettings() }
         lampOilLevel = findViewById(R.id.lampOilLevel)
+        lampLights = findViewById(R.id.lampLights)
         resetOilLamps()
         oilPressureSource = LampSource.load(prefs, "oil_pressure")
         regenBanner = findViewById(R.id.regenBanner)
@@ -585,7 +588,24 @@ class MainActivity : AppCompatActivity() {
         carBanner.visibility = View.GONE
         lampStates.remove(lampOilPressure)
         setLamp(lampOilPressure, "PRESIÓN ACEITE", Lamp.UNKNOWN)
+        setLightsLamp(null)
         buildGrid()
+    }
+
+    /** Testigo de luces: azul encendidas, gris apagadas; oculto si la caja no lo informa. */
+    private fun setLightsLamp(on: Boolean?) = runOnUiThread {
+        if (on == lightsState && (on == null) == (lampLights.visibility == View.GONE)) return@runOnUiThread
+        lightsState = on
+        if (on == null) {
+            lampLights.visibility = View.GONE
+            return@runOnUiThread
+        }
+        lampLights.visibility = View.VISIBLE
+        lampLights.text = if (on) "● LUCES" else "○ LUCES"
+        lampLights.background = GradientDrawable().apply {
+            setColor(if (on) 0xFF1E88E5.toInt() else 0xFF5A5A5A.toInt())
+            cornerRadius = dp(10).toFloat()
+        }
     }
 
     private fun applyCarData(d: TopWayCar.CarData) {
@@ -607,6 +627,8 @@ class MainActivity : AppCompatActivity() {
                 setLamp(lampOilPressure, "PRESIÓN ACEITE", if (warning) Lamp.ALERT else Lamp.OK)
             }
         }
+
+        setLightsLamp(d.headlight)
 
         fun f(v: Float?, decimals: Int) = fmt(v?.toDouble(), decimals)
         show("car_temp", f(d.ambientTemp, 1), d.ambientTemp?.let { if (it <= 3f) COLOR_BLUE else Color.WHITE } ?: Color.WHITE)
