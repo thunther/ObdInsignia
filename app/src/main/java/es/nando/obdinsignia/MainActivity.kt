@@ -198,6 +198,11 @@ class MainActivity : AppCompatActivity() {
     /** Etapa de calentamiento ya anunciada en este viaje (-1 = ninguna, 0 frío, 1 templando, 2 óptima) */
     @Volatile private var coolantStage = -1
     @Volatile private var lastBgCoolantRead = 0L
+
+    /** Control de pinchazos (comparando la velocidad de las ruedas) */
+    private val tire by lazy { TireMonitor(this) }
+    private var tireStatusView: TextView? = null
+    @Volatile private var lastTireWindow = 0L
     /** Última temperatura del refrigerante conocida (para los colores del cuentarrevoluciones) */
     @Volatile private var lastCoolantTemp: Double? = null
     private var rpmTileRed = false
@@ -392,7 +397,7 @@ class MainActivity : AppCompatActivity() {
         customPids = CustomPidStore.load(this)
         currentScreen = prefs.getString("screen", SCREEN_MAIN)?.takeIf { it in SCREENS } ?: SCREEN_MAIN
         placements = loadPlacements()
-        pinned = loadPinned()
+        pinned = loadPinned().map { blockKey(it) }.distinct()   // las ruedas sueltas pasan a ser el bloque
         rpmMax = RpmScale.max(this, null)
         unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
         candidates = CandidateStore.load(this)
@@ -400,6 +405,7 @@ class MainActivity : AppCompatActivity() {
         Stats.canbus = "desactivado"
         askStatsConsent()
         askOverlayPermissionOnce()
+        checkTireReminder()
         if (savedInstanceState == null) Stats.track("app_iniciada")
         ensureBluetooth { autoConnect() }
         startCanbusIfEnabled()
@@ -449,8 +455,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun allTiles(): List<TileDef> {
         val list = mutableListOf<TileDef>()
+        var wheelsAdded = false
         for (c in customPids) {
-            if (!hiddenByVehicle(c) && !isUnsupported(c)) list.add(TileDef(c.key, c.name, gaugeSpec(c.key, c.command)?.unit ?: c.unit, c, homeOf(c.key, customHome(c))))
+            if (hiddenByVehicle(c) || isUnsupported(c)) continue
+            if (c.command in WHEEL_ORDER) {
+                // Las 4 ruedas van juntas en un bloque con la forma del coche
+                if (!wheelsAdded) {
+                    wheelsAdded = true
+                    list.add(TileDef(KEY_WHEELS, "Velocidad de las ruedas", "km/h", null, homeOf(KEY_WHEELS, SCREEN_ABS)))
+                }
+                continue
+            }
+            list.add(TileDef(c.key, c.name, gaugeSpec(c.key, c.command)?.unit ?: c.unit, c, homeOf(c.key, customHome(c))))
         }
         for (p in StandardPids.ALL) {
             val unit = when (p.key) {
@@ -475,7 +491,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             allTiles().filter { it.home == screen }
         }
-        for (t in tilesHere) addTile(t.key, t.label, t.unit, t.custom)
+        for (t in tilesHere) {
+            if (t.key == KEY_WHEELS) addWheelsBlock() else addTile(t.key, t.label, t.unit, t.custom)
+        }
+        if (screen == SCREEN_ABS) addTirePanel() else tireStatusView = null
         if (tilesHere.isEmpty()) {
             addFullWidthText(
                 if (screen == SCREEN_MAIN) "Aún no hay datos en la principal.\nMantén pulsada una casilla en su pestaña y elige «Mostrar en Principal»."
@@ -1077,7 +1096,11 @@ class MainActivity : AppCompatActivity() {
 
     /** Sección de cada casilla: la que eligió el usuario o la de fábrica (lo antiguo de «principal» o «Ver más» se ignora). */
     private fun homeOf(key: String, default: String): String =
-        placements[key]?.takeIf { it in SECTIONS } ?: default
+        placements[blockKey(key)]?.takeIf { it in SECTIONS } ?: default
+
+    /** Las casillas de las ruedas se colocan, fijan y quitan como un único bloque. */
+    private fun blockKey(key: String): String =
+        if (customPids.any { it.key == key && it.command in WHEEL_ORDER }) KEY_WHEELS else key
 
     /** Casillas marcadas para la principal (orden guardado). Si nunca se tocó, las de fábrica. */
     private fun loadPinned(): List<String> {
@@ -1095,7 +1118,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Se pide al coche si está a la vista (en su sección o marcada en la principal). */
     private fun isVisible(key: String, home: String) =
-        !inBackground && (currentScreen == homeOf(key, home) || (currentScreen == SCREEN_MAIN && key in pinned))
+        !inBackground && (currentScreen == homeOf(key, home) || (currentScreen == SCREEN_MAIN && blockKey(key) in pinned))
 
     /** Vigilancia en segundo plano: activada por defecto en las pantallas de coche */
     private fun backgroundWatchEnabled() = prefs.getBoolean(KEY_BG_WATCH, looksLikeHeadUnit())
@@ -1181,6 +1204,57 @@ class MainActivity : AppCompatActivity() {
         tiles[key] = tile
         applyTileBackground(key, tile)
         hints[key]?.let { setHintView(tile, it) }
+    }
+
+    /**
+     * Bloque de las 4 ruedas con la forma del coche visto desde arriba:
+     * delanteras arriba (izquierda / derecha) y traseras abajo. Ocupa todo el ancho.
+     */
+    private fun addWheelsBlock() {
+        val block = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(0xFF1B2A3A.toInt())
+                cornerRadius = dp(14).toFloat()
+            }
+            addView(makeText("Velocidad de las ruedas · km/h", 16f, 0xFFFF9800.toInt()))
+        }
+        fun row(left: String, right: String, label: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(wheelCell(left), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(makeText(label, 22f, 0xFF777777.toInt()), LinearLayout.LayoutParams(dp(70), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(wheelCell(right), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        block.addView(row("224051", "224052", "▲"))
+        block.addView(row("224053", "224054", "🚗"))
+        block.setOnLongClickListener {
+            showTileMenu(KEY_WHEELS, "Velocidad de las ruedas", SCREEN_ABS, null)
+            true
+        }
+        val lp = GridLayout.LayoutParams(
+            GridLayout.spec(GridLayout.UNDEFINED),
+            GridLayout.spec(GridLayout.UNDEFINED, grid.columnCount, 1f)
+        ).apply {
+            width = 0
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+            val m = dp(6)
+            setMargins(m, m, m, m)
+        }
+        grid.addView(block, lp)
+    }
+
+    /** Una rueda dentro del bloque: se registra como casilla normal para que le lleguen los valores. */
+    private fun wheelCell(command: String): View {
+        val c = customPids.firstOrNull { it.command == command } ?: return View(this)
+        val tile = Tile(c.name, "", values[c.key] ?: "--", true)
+        tile.valueView.textSize = 34f
+        tile.valueView.setTextColor(colors[c.key] ?: Color.WHITE)
+        tile.root.background = null
+        tile.root.setPadding(dp(4), dp(6), dp(4), dp(6))
+        tiles[c.key] = tile
+        return tile.root
     }
 
     private inner class Tile(label: String, unit: String, initial: String, isCustom: Boolean) {
@@ -1386,6 +1460,154 @@ class MainActivity : AppCompatActivity() {
             0 -> popup("🥶", title, text, COLOR_BLUE_DARK)
             1 -> popup("😌", title, text, 0xFFE65100.toInt())
             2 -> if (!first || t < 85) popup("😎", title, text, 0xFF2E7D32.toInt())
+        }
+    }
+
+    // ---------------------------------------------------------------- Control de pinchazos
+
+    private val TIRE_FORMULAS = mapOf(
+        "224051" to "A/1.5", "224052" to "A/1.5", "224053" to "A/1.5", "224054" to "A/1.5",
+        "224031" to "(A*256+B-{A:7}*65536)*0.022", "224075" to "{A:7}"
+    )
+
+    /** Lee un dato del módulo de frenos con la fórmula del PID (o la de fábrica). */
+    private fun readBrakeModule(conn: ObdConnection, command: String): Double? {
+        val pid = customPids.firstOrNull { it.command == command }
+        val formula = pid?.formula ?: TIRE_FORMULAS[command] ?: return null
+        return try {
+            Formula(formula).eval(conn.query(pid?.header ?: "243", command))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Si la pestaña Frenos está a la vista se usan sus lecturas; si no, cada 5 minutos se abre
+     * una ventana de 60 s en la que se leen las ruedas, el volante y el freno para comprobarlo.
+     * Durante la calibración se lee siempre.
+     */
+    private fun tireTick(conn: ObdConnection, readings: Map<String, Double>) {
+        if (!tire.enabled && !tire.calibrating) return
+        val needed = TIRE_FORMULAS.keys
+        val values = HashMap<String, Double>()
+        for (k in needed) readings[k]?.let { values[k] = it }
+        if (values.size < needed.size) {
+            val now = System.currentTimeMillis()
+            val inWindow = now - lastTireWindow < 60_000
+            if (!tire.calibrating && !inWindow) {
+                if (now - lastTireWindow < 5 * 60_000) return
+                lastTireWindow = now
+            }
+            for (k in needed) if (k !in values) readBrakeModule(conn, k)?.let { values[k] = it }
+        }
+        val wheels = WHEEL_ORDER.map { values[it] ?: return }
+        val wasCalibrating = tire.calibrating
+        val suspect = tire.addSample(wheels, values["224031"], values["224075"]?.let { it >= 1 })
+        runOnUiThread { tireStatusView?.text = tireStatusText() }
+        if (wasCalibrating && !tire.calibrating) {
+            beep()
+            runOnUiThread { toast("Calibración de ruedas terminada. El control de pinchazos ya está vigilando.") }
+        }
+        if (suspect != null) {
+            val name = TireMonitor.NAMES[suspect]
+            val msg = "La rueda $name gira más rápido que las demás: puede tener poca presión o un pinchazo. Para en un lugar seguro y revísala."
+            beep()
+            notifyUser("Posible pinchazo", msg)
+            popup("🛞", "Posible pinchazo: rueda $name", "Para en un lugar seguro y revisa la presión", COLOR_RED)
+            Stats.track("aviso_pinchazo", mapOf("rueda" to name))
+            runOnUiThread {
+                AlertDialog.Builder(this)
+                    .setTitle("⚠ Posible pinchazo")
+                    .setMessage(msg)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun tireStatusText(): String = when {
+        tire.calibrating -> tire.status.ifBlank { "Calibrando… conduce en recta entre 40 y 120 km/h" }
+        !tire.enabled -> "Control de pinchazos desactivado"
+        tire.baseline == null -> "Sin calibrar: revisa la presión de las 4 ruedas y pulsa «Calibrar ruedas»"
+        else -> tire.status.ifBlank {
+            "Vigilando. Se comprueba cada 5 minutos (o siempre con esta pestaña abierta)."
+        }
+    }
+
+    /** Panel del control de pinchazos en la pestaña Frenos. */
+    private fun addTirePanel() {
+        val status = makeText(tireStatusText(), 14f, 0xFFDDDDDD.toInt()).apply {
+            setPadding(dp(12), dp(8), dp(12), dp(4))
+        }
+        tireStatusView = status
+        val lp = GridLayout.LayoutParams(
+            GridLayout.spec(GridLayout.UNDEFINED),
+            GridLayout.spec(GridLayout.UNDEFINED, grid.columnCount, 1f)
+        ).apply { width = 0 }
+        grid.addView(makeText("Control de pinchazos", 16f, 0xFFFF9800.toInt()).apply {
+            setPadding(dp(12), dp(14), dp(12), 0)
+        }, GridLayout.LayoutParams(lp))
+        grid.addView(status, lp)
+        addFullWidthButton(if (tire.enabled) "Control de pinchazos: ACTIVADO" else "Control de pinchazos: desactivado") {
+            if (tire.enabled) {
+                tire.enabled = false
+                buildGrid()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Control de pinchazos")
+                    .setMessage(TireMonitor.EXPLANATION)
+                    .setPositiveButton("Activar") { _, _ ->
+                        tire.enabled = true
+                        if (tire.baseline == null) askCalibration() else buildGrid()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
+        }
+        if (tire.enabled) addFullWidthButton(if (tire.calibrating) "Calibrando… (pulsa para reiniciar)" else "Calibrar ruedas") {
+            askCalibration()
+        }
+        addFullWidthButton("¿Cómo funciona y qué limitaciones tiene?") {
+            AlertDialog.Builder(this)
+                .setTitle("Control de pinchazos")
+                .setMessage(TireMonitor.EXPLANATION)
+                .setPositiveButton("OK", null)
+                .show()
+        }
+    }
+
+    private fun askCalibration() {
+        AlertDialog.Builder(this)
+            .setTitle("Calibrar ruedas")
+            .setMessage(
+                "1. Comprueba y ajusta la presión de las 4 ruedas a la recomendada (en frío).\n" +
+                    "2. Pulsa «Empezar» y conduce con normalidad: la app aprende en recta, entre 40 y 120 km/h, " +
+                    "durante unos 10–15 minutos de conducción válida.\n\n" +
+                    "Hazlo también cada vez que cambies, rotes o infles los neumáticos."
+            )
+            .setPositiveButton("Empezar") { _, _ ->
+                tire.startCalibration()
+                buildGrid()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Cada 2 meses desde la última calibración, una vez al día: recordar revisar la presión. */
+    private fun checkTireReminder() {
+        if (!tire.reminderDue()) return
+        val text = "Han pasado más de 2 meses desde la última revisión. Comprueba la presión de los neumáticos " +
+            "y vuelve a calibrar el control de pinchazos (pestaña Frenos)."
+        if (inBackground) {
+            popup("🛞", "Revisa la presión de los neumáticos", "Y vuelve a calibrar en la pestaña Frenos", COLOR_ORANGE)
+            notifyUser("Revisa la presión de los neumáticos", text)
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("🛞 Revisa la presión de los neumáticos")
+                .setMessage(text)
+                .setPositiveButton("Calibrar ahora") { _, _ -> askCalibration() }
+                .setNegativeButton("Más tarde", null)
+                .show()
         }
     }
 
@@ -1669,6 +1891,7 @@ class MainActivity : AppCompatActivity() {
                 setStatus("Conectado · $protocol")
                 Stats.track("obd_conectado", mapOf("protocolo" to protocol.take(40)))
                 thermoReached75 = false
+                tire.resetTrip()
                 coolantStage = -1
                 thermostatAlert = null
                 lastCoolantRead = 0L
@@ -1802,6 +2025,7 @@ class MainActivity : AppCompatActivity() {
 
             trackUnsupported(noData, readings)
             checkWheelSensors(readings)
+            tireTick(conn, readings)
 
             // Candidatos: solo mientras su sección está abierta
             if (currentScreen == SCREEN_CAND) {
@@ -3045,6 +3269,9 @@ class MainActivity : AppCompatActivity() {
         private val SECTIONS = listOf(SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_OTHER)
 
         private const val KEY_PINNED = "pinned_main"
+        private const val KEY_WHEELS = "block_wheels"
+        /** Ruedas: delantera izq., delantera der., trasera izq., trasera der. */
+        private val WHEEL_ORDER = listOf("224051", "224052", "224053", "224054")
 
         /** De fábrica en la principal: saturación FAP, km desde regeneración y vida del aceite (más batería, refrigerante, admisión y turbo) */
         private val DEFAULT_PIN_COMMANDS = listOf("223275", "223277", "224DC0")
