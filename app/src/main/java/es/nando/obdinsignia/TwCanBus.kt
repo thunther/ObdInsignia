@@ -131,7 +131,7 @@ class TwCanBus(
 
     companion object {
         private const val TAG = "nando_obd2"
-        private const val REQUEST_MS = 2000L
+        private const val REQUEST_MS = 700L   // a menudo, para captar el parpadeo de los intermitentes
         private const val RECONNECT_MS = 8000L
 
         /** Los mismos mensajes que pide el launcher de la pantalla */

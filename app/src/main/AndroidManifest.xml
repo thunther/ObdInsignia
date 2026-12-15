@@ -11,6 +11,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Estadísticas anónimas (solo si el usuario las acepta) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Vigilancia en segundo plano (servicio con notificación fija) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Avisos flotantes por encima de otras apps cuando nando_OBD2 está minimizada -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
 
@@ -39,6 +45,11 @@
         </activity>
 
         <!-- Caja CANbus de la pantalla, en un proceso aparte: si falla, no cierra la app -->
+        <service
+            android:name=".MonitorService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <service
             android:name=".CanBusService"
             android:exported="false"

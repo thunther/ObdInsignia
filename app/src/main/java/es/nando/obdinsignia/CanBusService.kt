@@ -81,6 +81,8 @@ class CanBusService : Service() {
             boot = b.boot ?: a.boot,
             hood = b.hood ?: a.hood,
             headlight = b.headlight ?: a.headlight,
+            blinkLeft = b.blinkLeft ?: a.blinkLeft,
+            blinkRight = b.blinkRight ?: a.blinkRight,
             ambientTemp = b.ambientTemp ?: a.ambientTemp,
             speed = b.speed ?: a.speed,
             volt = b.volt ?: a.volt
@@ -119,6 +121,12 @@ class CanBusService : Service() {
                 // Luces de cruce/posición: byte 0, bit 7
                 0x04 -> if (b.isNotEmpty()) canData = canData.copy(connected = true, headlight = (b[0] and 0x80) != 0)
                 0x31 -> if (b.size > 2) {
+                    // Intermitentes: byte 3, bit 7 izquierdo y bit 6 derecho
+                    if (b.size > 3) canData = canData.copy(
+                        connected = true,
+                        blinkLeft = (b[3] and 0x80) != 0,
+                        blinkRight = (b[3] and 0x40) != 0
+                    )
                     val t = signed(b[2])
                     if (t in -39..79) canData = canData.copy(connected = true, ambientTemp = t.toFloat())
                     if (b[1] > 50) canData = canData.copy(volt = b[1] / 10f)

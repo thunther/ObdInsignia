@@ -17,8 +17,12 @@ import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -71,6 +75,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lampOilPressure: TextView
     private lateinit var lampOilLevel: TextView
     private lateinit var lampLights: TextView
+    private lateinit var blinkLeftView: TextView
+    private lateinit var blinkRightView: TextView
+    private val blinkAnimators = mutableMapOf<TextView, ObjectAnimator>()
+    /** Último momento en que se vio encendido cada intermitente (el bit sigue el parpadeo de la lámpara) */
+    private var blinkLeftSeen = 0L
+    private var blinkRightSeen = 0L
     private var lightsState: Boolean? = null
     private val lampAnimators = HashMap<TextView, ObjectAnimator>()
 
@@ -168,11 +178,25 @@ class MainActivity : AppCompatActivity() {
     /** Pantalla que se está viendo: principal, FAP, batería u otros (y candidatos si se abren) */
     @Volatile private var currentScreen = SCREEN_MAIN
 
+    /** La app no está a la vista: solo se leen los datos de los avisos (FAP, refrigerante, aceite) */
+    @Volatile private var inBackground = false
+
+    /** Fondos especiales de casillas (p. ej. helada) y estado de los avisos de temperatura exterior */
+    private val tileBackgrounds = mutableMapOf<String, Int>()
+    private var outsideColdBeeped = false
+    /** Lecturas seguidas sospechosas por rueda y ruedas ya avisadas en este arranque */
+    private val wheelSuspect = IntArray(4)
+    private val wheelWarned = mutableSetOf<Int>()
+    private var outsideHotBeeped = false
+    @Volatile private var heatAlert: String? = null
+
     /** Textos pequeños de las casillas (para conservarlos al cambiar de pestaña) */
     private val hints = mutableMapOf<String, String>()
 
     /** Termostato: si ya pasó de 75 °C en este viaje, último aviso y última lectura (cada 2 min) */
     @Volatile private var thermoReached75 = false
+    /** Etapa de calentamiento ya anunciada en este viaje (-1 = ninguna, 0 frío, 1 templando, 2 óptima) */
+    @Volatile private var coolantStage = -1
     /** Última temperatura del refrigerante conocida (para los colores del cuentarrevoluciones) */
     @Volatile private var lastCoolantTemp: Double? = null
     private var rpmTileRed = false
@@ -224,8 +248,8 @@ class MainActivity : AppCompatActivity() {
             // el proceso ":canbus" se ha caído: la app sigue funcionando sin esos datos
             runOnUiThread {
                 stopCanbus(updateUi = true)
-                prefs.edit().putBoolean(KEY_CANBUS, false).apply()
-                toast("El módulo CANbus de la pantalla se ha detenido y se ha desactivado. Puedes reactivarlo en Más ⋮")
+                Stats.canbus = "sin conexión"
+                toast("El módulo CANbus de la pantalla se ha detenido. Se volverá a intentar la próxima vez que abras la app")
             }
         }
     }
@@ -278,6 +302,8 @@ class MainActivity : AppCompatActivity() {
         lampOilPressure.setOnClickListener { showVehicleSettings() }
         lampOilLevel = findViewById(R.id.lampOilLevel)
         lampLights = findViewById(R.id.lampLights)
+        blinkLeftView = findViewById(R.id.blinkLeft)
+        blinkRightView = findViewById(R.id.blinkRight)
         resetOilLamps()
         oilPressureSource = LampSource.load(prefs, "oil_pressure")
         regenBanner = findViewById(R.id.regenBanner)
@@ -299,9 +325,9 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_CANDIDATES, 5, "Candidatos (avanzado)")
                 if (Stats.available) menu.add(0, MENU_STATS, 8,
                     "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
-                menu.add(0, MENU_CANBUS, 9,
-                    "Datos de la pantalla (CANbus): " + if (prefs.getBoolean(KEY_CANBUS, false)) "ACTIVADO" else "desactivado")
-                if (prefs.getBoolean(KEY_CANBUS, false)) menu.add(0, MENU_CAN_LOG, 10, "Registro CAN de la pantalla")
+                if (canbusRunning) menu.add(0, MENU_CAN_LOG, 10, "Registro CAN de la pantalla")
+                menu.add(0, MENU_BG_WATCH, 9,
+                    "Vigilar en segundo plano: " + if (backgroundWatchEnabled()) "ACTIVADO" else "desactivado")
                 if (unsupported.isNotEmpty()) {
                     menu.add(0, MENU_SHOW_HIDDEN, 6, "Mostrar datos ocultos (${unsupported.size} sin respuesta)")
                 }
@@ -324,7 +350,18 @@ class MainActivity : AppCompatActivity() {
                             selectScreen(SCREEN_CAND)
                         }
                         MENU_CAN_LOG -> withPassword { showCanLog() }
-                        MENU_CANBUS -> toggleCanbus()
+                        MENU_BG_WATCH -> {
+                            val on = !backgroundWatchEnabled()
+                            prefs.edit().putBoolean(KEY_BG_WATCH, on).apply()
+                            if (on) {
+                                prefs.edit().putBoolean("overlay_asked", false).apply()
+                                askOverlayPermissionOnce()
+                            }
+                            toast(
+                                if (on) "Vigilancia en segundo plano activada: los avisos seguirán aunque uses otra app"
+                                else "Vigilancia en segundo plano desactivada"
+                            )
+                        }
                         MENU_SHOW_HIDDEN -> resetUnsupported()
                     }
                     true
@@ -359,9 +396,9 @@ class MainActivity : AppCompatActivity() {
         unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
         candidates = CandidateStore.load(this)
         buildGrid()
-        Stats.canbus = if (prefs.getBoolean(KEY_CANBUS, false)) "activado" else "desactivado"
-        // Primera vez: preguntar si es una pantalla con caja CANbus y después por las estadísticas
-        askCanbusFirstRun { askStatsConsent() }
+        Stats.canbus = "desactivado"
+        askStatsConsent()
+        askOverlayPermissionOnce()
         if (savedInstanceState == null) Stats.track("app_iniciada")
         ensureBluetooth { autoConnect() }
         startCanbusIfEnabled()
@@ -375,6 +412,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (!isChangingConfigurations) MonitorService.stop(this)
         stopCanbus(updateUi = false)
         pollJob?.cancel()
         connection?.close()
@@ -542,36 +580,31 @@ class MainActivity : AppCompatActivity() {
         CarTile("car_avg", "Consumo medio", car.avgConsumptionUnit, false)
     )
 
-    // Enciende/apaga desde el menú. Al arrancar la app solo se conecta si estaba activado.
-    private fun toggleCanbus() {
-        val enable = !prefs.getBoolean(KEY_CANBUS, false)
-        prefs.edit().putBoolean(KEY_CANBUS, enable).apply()
-        Stats.canbus = if (enable) "activado" else "desactivado"
-        if (enable) {
-            startCanbusGuarded()
-            toast("Datos de la pantalla activados")
-        } else {
-            stopCanbus(updateUi = true)
-            toast("Datos de la pantalla desactivados")
-        }
-    }
-
     /**
      * Si la última vez la app se cerró justo después de activar el CANbus, se desactiva solo
      * para que la app vuelva a abrir.
      */
+    /**
+     * El CANbus de la pantalla se intenta siempre al arrancar la app (solo en pantallas de coche).
+     * Si no llegan datos en 30 s, o si la app se cerró la última vez justo al conectarlo,
+     * se queda desactivado hasta la siguiente vez que se abra la app.
+     */
     private fun startCanbusIfEnabled() {
-        if (!prefs.getBoolean(KEY_CANBUS, false)) return
+        if (!looksLikeHeadUnit()) return
         if (prefs.getBoolean(KEY_CANBUS_STARTING, false)) {
-            prefs.edit().putBoolean(KEY_CANBUS, false).putBoolean(KEY_CANBUS_STARTING, false).apply()
-            AlertDialog.Builder(this)
-                .setTitle("Datos de la pantalla desactivados")
-                .setMessage("La app se cerró la última vez que se conectó a la caja CANbus, así que se ha desactivado. Puedes volver a activarla en Más ⋮.")
-                .setPositiveButton("OK", null)
-                .show()
+            prefs.edit().putBoolean(KEY_CANBUS_STARTING, false).apply()
+            Stats.canbus = "sin conexión"
             return
         }
+        Stats.canbus = "activado"
         startCanbusGuarded()
+        lifecycleScope.launch {
+            delay(30_000)
+            if (canbusRunning && !car.connected) {
+                stopCanbus(updateUi = true)
+                Stats.canbus = "sin conexión"
+            }
+        }
     }
 
     private fun startCanbusGuarded() {
@@ -614,7 +647,49 @@ class MainActivity : AppCompatActivity() {
         lampStates.remove(lampOilPressure)
         setLamp(lampOilPressure, "PRESIÓN ACEITE", Lamp.UNKNOWN)
         setLightsLamp(null)
+        blinkLeftSeen = 0L
+        blinkRightSeen = 0L
+        setBlinker(blinkLeftView, null)
+        setBlinker(blinkRightView, null)
         buildGrid()
+    }
+
+    /**
+     * Intermitentes: la caja informa del estado de la lámpara (encendida/apagada al ritmo del parpadeo),
+     * así que se mantienen activos 1,5 s desde la última vez que se vieron encendidos.
+     */
+    private fun updateBlinkers(d: TopWayCar.CarData) {
+        val now = System.currentTimeMillis()
+        if (d.blinkLeft == true) blinkLeftSeen = now
+        if (d.blinkRight == true) blinkRightSeen = now
+        val known = d.blinkLeft != null || d.blinkRight != null
+        setBlinker(blinkLeftView, if (!known) null else now - blinkLeftSeen < 1500)
+        setBlinker(blinkRightView, if (!known) null else now - blinkRightSeen < 1500)
+    }
+
+    /** null = la caja no informa (oculto); true = parpadea; false = hueco reservado sin flecha. */
+    private fun setBlinker(view: TextView, on: Boolean?) = runOnUiThread {
+        when (on) {
+            null -> {
+                blinkAnimators.remove(view)?.cancel()
+                view.visibility = View.GONE
+            }
+            false -> {
+                blinkAnimators.remove(view)?.cancel()
+                view.visibility = View.INVISIBLE
+            }
+            true -> {
+                view.visibility = View.VISIBLE
+                if (blinkAnimators[view] == null) {
+                    blinkAnimators[view] = ObjectAnimator.ofFloat(view, "alpha", 1f, 0.1f).apply {
+                        duration = 380
+                        repeatMode = ValueAnimator.REVERSE
+                        repeatCount = ValueAnimator.INFINITE
+                        start()
+                    }
+                }
+            }
+        }
     }
 
     /** Testigo de luces: azul encendidas, gris apagadas; oculto si la caja no lo informa. */
@@ -661,9 +736,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         setLightsLamp(d.headlight)
+        updateBlinkers(d)
 
         fun f(v: Float?, decimals: Int) = fmt(v?.toDouble(), decimals)
-        show("car_temp", f(d.ambientTemp, 1), d.ambientTemp?.let { if (it <= 3f) COLOR_BLUE else Color.WHITE } ?: Color.WHITE)
+        show("car_temp", f(d.ambientTemp, 1), d.ambientTemp?.let { outsideColor(it.toDouble()) } ?: Color.WHITE)
+        updateOutsideTemp(d.ambientTemp?.toDouble())
         show("car_fuel", f(d.fuel, 0))
         show("car_km", f(d.totalKm, 0))
         show("car_cons", f(d.instantConsumption, 1))
@@ -741,31 +818,6 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Estadísticas anónimas
 
     /** La primera vez pregunta si se pueden enviar estadísticas anónimas de uso. */
-    /**
-     * La primera vez que se abre la app en una pantalla de coche (TopWay o compatible) pregunta si
-     * tiene caja CANbus, para activar la lectura sin tener que ir al menú.
-     */
-    private fun askCanbusFirstRun(then: () -> Unit) {
-        if (prefs.getBoolean(KEY_CANBUS_ASKED, false)) return then()
-        prefs.edit().putBoolean(KEY_CANBUS_ASKED, true).apply()
-        if (!looksLikeHeadUnit() || prefs.getBoolean(KEY_CANBUS, false)) return then()
-        AlertDialog.Builder(this)
-            .setTitle("¿Pantalla con caja CANbus?")
-            .setMessage(
-                "Parece que la app está instalada en una pantalla de coche.\n\n" +
-                    "Si tu pantalla tiene caja CANbus, la app puede mostrar también puertas abiertas, luces, " +
-                    "temperatura exterior y otros avisos del coche.\n\n" +
-                    "Puedes cambiarlo cuando quieras en Más ⋮ → Datos de la pantalla (CANbus)."
-            )
-            .setPositiveButton("Sí, activar") { _, _ ->
-                if (!prefs.getBoolean(KEY_CANBUS, false)) toggleCanbus()
-                then()
-            }
-            .setNegativeButton("No") { _, _ -> then() }
-            .setCancelable(false)
-            .show()
-    }
-
     /** ¿Es una pantalla de coche con el servicio o la librería de las cajas CANbus TopWay? */
     private fun looksLikeHeadUnit(): Boolean {
         val hasService = try {
@@ -1042,7 +1094,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Se pide al coche si está a la vista (en su sección o marcada en la principal). */
     private fun isVisible(key: String, home: String) =
-        currentScreen == homeOf(key, home) || (currentScreen == SCREEN_MAIN && key in pinned)
+        !inBackground && (currentScreen == homeOf(key, home) || (currentScreen == SCREEN_MAIN && key in pinned))
+
+    /** Vigilancia en segundo plano: activada por defecto en las pantallas de coche */
+    private fun backgroundWatchEnabled() = prefs.getBoolean(KEY_BG_WATCH, looksLikeHeadUnit())
 
     private fun moveTile(key: String, section: String) {
         prefs.edit().putString(PLACE_PREFIX + key, section).apply()
@@ -1120,6 +1175,7 @@ class MainActivity : AppCompatActivity() {
         if (key == "coolant") tile.root.foreground = coolantGauge
         grid.addView(tile.root, lp)
         tiles[key] = tile
+        applyTileBackground(key, tile)
         hints[key]?.let { setHintView(tile, it) }
     }
 
@@ -1168,18 +1224,178 @@ class MainActivity : AppCompatActivity() {
 
     private fun setHintView(tile: Tile, hint: String?) {
         tile.hintView.text = hint ?: ""
+        // Un emoji solo se ve grande; los consejos de texto, en pequeño
+        tile.hintView.textSize = if (hint != null && hint.length <= 4) 30f else 12f
         tile.hintView.visibility = if (hint == null) View.GONE else View.VISIBLE
     }
 
-    /** Consejo según la temperatura del refrigerante. */
-    private fun coolantHint(t: Double?): String? = when {
-        t == null -> null
-        t < 50 -> "Dale suave, que estoy frío"
-        t < 60 -> "Ya estoy templado, sigue suave"
-        t < 70 -> "Ya empiezas a tener calefacción"
-        t <= 85 -> "Temperatura óptima para circular en cualquier régimen"
-        else -> null
+    /** Fondo especial de una casilla (null = el normal). Se conserva al cambiar de pestaña. */
+    private fun setTileBackground(key: String, color: Int?) = runOnUiThread {
+        if (tileBackgrounds[key] == color) return@runOnUiThread
+        if (color == null) tileBackgrounds.remove(key) else tileBackgrounds[key] = color
+        tiles[key]?.let { applyTileBackground(key, it) }
     }
+
+    private fun applyTileBackground(key: String, tile: Tile) {
+        val c = tileBackgrounds[key] ?: return
+        tile.root.background = GradientDrawable().apply {
+            setColor(c)
+            cornerRadius = dp(14).toFloat()
+        }
+    }
+
+    // ---------------------------------------------------------------- Temperatura exterior
+
+    /** Color del número: azul ≤ 14 °C, naranja suave ≤ 26, naranja fuerte ≤ 32, rojo por encima. */
+    private fun outsideColor(t: Double): Int = when {
+        t <= 14 -> COLOR_BLUE
+        t <= 26 -> 0xFFFFB74D.toInt()
+        t <= 32 -> 0xFFFF6D00.toInt()
+        else -> COLOR_RED
+    }
+
+    /** Dibujo según la temperatura exterior. */
+    private fun outsideIcon(t: Double): String = when {
+        t <= 3 -> "☃️"
+        t < 8.5 -> "🥶"
+        t < 17.5 -> "🧥"
+        t < 24.5 -> "👕"
+        t <= 35 -> "🩳"
+        else -> "🥵"
+    }
+
+    /** Dibujo, fondo rojo con helada y avisos (con pitido) por frío o calor extremo. */
+    private fun updateOutsideTemp(t: Double?) {
+        if (t == null) {
+            showHint("car_temp", null)
+            setTileBackground("car_temp", null)
+            return
+        }
+        showHint("car_temp", outsideIcon(t))
+        setTileBackground("car_temp", if (t <= 3) 0xFFB71C1C.toInt() else null)
+
+        // Pitido al entrar en zona de helada (< 3 °C) o de calor (> 36 °C); se rearma al salir con margen
+        if (t < 3 && !outsideColdBeeped) {
+            outsideColdBeeped = true
+            beep()
+            popup("☃️", "${"%.1f".format(t)} °C fuera", "Posible hielo en la carretera · conduce con cuidado", 0xFFB71C1C.toInt())
+        } else if (t >= 4) outsideColdBeeped = false
+        if (t > 36 && !outsideHotBeeped) {
+            outsideHotBeeped = true
+            beep()
+            popup("🥵", "${t.toInt()} °C fuera", "Mucho calor · vigila la temperatura del motor", COLOR_ORANGE)
+        } else if (t <= 35) outsideHotBeeped = false
+
+        // Más de 40 °C: aviso de conducción suave
+        val heat = if (t > 40) "🥵 ${t.toInt()} °C fuera · conduce suave, el motor y el turbo sufren con tanto calor" else null
+        if (heat != heatAlert) {
+            if (heat != null && heatAlert == null) {
+                beep()
+                notifyUser("Temperatura exterior muy alta", "Hace ${t.toInt()} °C. Conduce suave y vigila la temperatura del motor.")
+                popup("🥵", "Hace ${t.toInt()} °C fuera", "Conduce suave: el motor y el turbo sufren con tanto calor", COLOR_ORANGE)
+            }
+            heatAlert = if (heat == null && t > 39) heatAlert else heat   // margen para que no parpadee
+            updateBanner(lastBannerActive, lastBannerSoot)
+        }
+    }
+
+    /**
+     * Frenos: si una rueda marca 0 (o casi) mientras las otras tres van a más de 15 km/h durante
+     * 5 lecturas seguidas, avisa (con pitido) de posible fallo de ese sensor ABS o de su cableado.
+     */
+    private fun checkWheelSensors(readings: Map<String, Double>) {
+        val cmds = listOf("224051", "224052", "224053", "224054")
+        val names = listOf("delantera izquierda", "delantera derecha", "trasera izquierda", "trasera derecha")
+        val v = cmds.map { readings[it] }
+        if (v.any { it == null }) return   // solo cuando se están leyendo las 4 ruedas (pestaña Frenos)
+        val speeds = v.map { it!! }
+        for (i in 0 until 4) {
+            val others = speeds.filterIndexed { j, _ -> j != i }
+            val suspicious = others.all { it > 15 } && speeds[i] < others.average() * 0.2
+            wheelSuspect[i] = if (suspicious) wheelSuspect[i] + 1 else 0
+            if (wheelSuspect[i] == 5 && i !in wheelWarned) {
+                wheelWarned.add(i)
+                beep()
+                val msg = "Posible fallo del sensor ABS de la rueda ${names[i]} o de su cableado: marca ${speeds[i].toInt()} km/h y las otras ${others.average().toInt()} km/h"
+                notifyUser("Fallo en sensor de rueda", msg)
+                popup("🛞", "Fallo en sensor de rueda", "Rueda ${names[i]}: revisa el sensor ABS o su cableado", COLOR_RED)
+                Stats.track("aviso_sensor_rueda", mapOf("rueda" to names[i]))
+                runOnUiThread {
+                    AlertDialog.Builder(this)
+                        .setTitle("⚠ Sensor de rueda")
+                        .setMessage(msg)
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    /** Ventana flotante si la app está minimizada (y se tiene el permiso). */
+    private fun popup(icon: String, title: String, text: String, color: Int) {
+        if (inBackground) Popup.show(this, icon, title, text, color)
+    }
+
+    /**
+     * Pide una vez el permiso «Mostrar sobre otras apps» para los avisos flotantes
+     * (solo si la vigilancia en segundo plano está activada).
+     */
+    private fun askOverlayPermissionOnce() {
+        if (!backgroundWatchEnabled() || Popup.canShow(this) || prefs.getBoolean("overlay_asked", false)) return
+        prefs.edit().putBoolean("overlay_asked", true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Avisos flotantes")
+            .setMessage(
+                "Para que los avisos (aceite, termostato, temperatura exterior…) aparezcan encima del navegador " +
+                    "o de la música cuando nando_OBD2 está minimizada, activa «Mostrar sobre otras apps» en la siguiente pantalla."
+            )
+            .setPositiveButton("Activar") { _, _ ->
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                    )
+                } catch (e: Exception) {
+                    toast("Actívalo en Ajustes → Aplicaciones → nando_OBD2 → Mostrar sobre otras apps")
+                }
+            }
+            .setNegativeButton("Ahora no", null)
+            .show()
+    }
+
+    /**
+     * Mensajes divertidos mientras el motor se calienta (solo con la app minimizada):
+     * frío → templando → temperatura óptima. Cada uno una vez por viaje.
+     */
+    private fun coolantStageMessage(t: Double) {
+        val stage = when {
+            t < 50 -> 0
+            t < 70 -> 1
+            else -> 2
+        }
+        if (stage <= coolantStage) return
+        val first = coolantStage < 0
+        coolantStage = stage
+        if (!inBackground) return
+        val (title, text) = TempMessages.popup(stage, t.toInt())
+        when (stage) {
+            0 -> popup("🥶", title, text, COLOR_BLUE_DARK)
+            1 -> popup("😌", title, text, 0xFFE65100.toInt())
+            2 -> if (!first || t < 85) popup("😎", title, text, 0xFF2E7D32.toInt())
+        }
+    }
+
+    /** Aviso sonoro corto (tres pitidos). */
+    private fun beep() {
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 90)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 900)
+            Handler(Looper.getMainLooper()).postDelayed({ tg.release() }, 1500)
+        } catch (e: Exception) {
+        }
+    }
+
+    /** Consejo según la temperatura del refrigerante. */
+    private fun coolantHint(t: Double?): String? = TempMessages.hint(t)
 
     /**
      * Vigilancia del termostato: si el motor pasó de 75 °C y después baja de 70 °C con el motor en marcha,
@@ -1191,6 +1407,8 @@ class MainActivity : AppCompatActivity() {
         val running = rpm == null || rpm > 500
         if (thermoReached75 && temp < 70 && running && thermostatAlert == null) {
             thermostatAlert = "⚠ Posible avería del termostato · el motor estaba a más de 75 °C y ha bajado a ${temp.toInt()} °C"
+            beep()
+            popup("🌡️", "Posible avería del termostato", "El motor estaba a más de 75 °C y ha bajado a ${temp.toInt()} °C", COLOR_RED)
             notifyUser("Posible avería del termostato", "El refrigerante pasó de 75 °C y ha bajado a ${temp.toInt()} °C con el motor en marcha. Revisa el termostato.")
             Stats.track("aviso_termostato", mapOf("temp" to temp.toInt()))
             updateBanner(lastBannerActive, lastBannerSoot)
@@ -1400,6 +1618,7 @@ class MainActivity : AppCompatActivity() {
                 setStatus("Conectado · $protocol")
                 Stats.track("obd_conectado", mapOf("protocolo" to protocol.take(40)))
                 thermoReached75 = false
+                coolantStage = -1
                 thermostatAlert = null
                 lastCoolantRead = 0L
                 runOnUiThread { askNotificationPermissionOnce() }
@@ -1484,6 +1703,7 @@ class MainActivity : AppCompatActivity() {
                 showHint("coolant", coolantHint(coolantNow))
             }
             if (coolantNow != null) {
+                coolantStageMessage(coolantNow)
                 if (nowMs - lastCoolantRead >= 120_000) checkThermostat(coolantNow, rpmNow)
                 else if (coolantNow > 75) thermoReached75 = true
                 if (nowMs - lastCoolantRead >= 120_000) lastCoolantRead = nowMs
@@ -1526,6 +1746,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             trackUnsupported(noData, readings)
+            checkWheelSensors(readings)
 
             // Candidatos: solo mientras su sección está abierta
             if (currentScreen == SCREEN_CAND) {
@@ -1661,6 +1882,11 @@ class MainActivity : AppCompatActivity() {
         }
         runOnUiThread { toast(title) }
         notifyUser(title, text)
+        when (event) {
+            RegenMonitor.Event.STARTED -> popup("🔥", title, "Sigue conduciendo y no apagues el motor", COLOR_ORANGE)
+            RegenMonitor.Event.FINISHED -> popup("✅", title, "El filtro se ha limpiado correctamente", 0xFF2E7D32.toInt())
+            RegenMonitor.Event.INTERRUPTED -> popup("⚠️", title, "En el próximo viaje conduce 15–20 min seguidos", COLOR_RED)
+        }
     }
 
     /** Franja de aviso encima de las casillas. */
@@ -1675,6 +1901,10 @@ class MainActivity : AppCompatActivity() {
             thermo != null && !active -> {
                 message = thermo
                 bannerColor = COLOR_RED
+            }
+            heatAlert != null && !active -> {
+                message = heatAlert
+                bannerColor = COLOR_ORANGE
             }
             active -> {
                 message = "🔥 Regenerando el FAP · sigue conduciendo y no apagues el motor"
@@ -2008,7 +2238,16 @@ class MainActivity : AppCompatActivity() {
     /** Verde = sin avisos, rojo parpadeando = la centralita registra el código, gris = sin datos. */
     private fun setLamp(view: TextView, label: String, state: Lamp) = runOnUiThread {
         if (lampStates[view] == state) return@runOnUiThread   // sin cambios: no reiniciar el parpadeo
+        val wasAlert = lampStates[view] == Lamp.ALERT
         lampStates[view] = state
+        // Aviso de aceite: pitido (y notificación si la app está en segundo plano)
+        if (state == Lamp.ALERT && !wasAlert && (view === lampOilPressure || view === lampOilLevel)) {
+            beep()
+            if (inBackground) {
+                notifyUser("⚠ $label", "Revisa el aceite del motor lo antes posible.")
+                popup("🛢️", "⚠ $label", "Revisa el aceite del motor lo antes posible", COLOR_RED)
+            }
+        }
         val lampColor = when (state) {
             Lamp.UNKNOWN -> 0xFF5A5A5A.toInt()
             Lamp.OK -> 0xFF2E7D32.toInt()
@@ -2516,11 +2755,18 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         visibleSince = System.currentTimeMillis()
+        inBackground = false
+        MonitorService.stop(this)
     }
 
     /** Al salir de la app (o dejarla en segundo plano) se envía cuánto tiempo se ha usado. */
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations) {
+            inBackground = true
+            // Vigilancia en segundo plano: mantiene viva la lectura mientras se usa otra app
+            if (backgroundWatchEnabled() && connection != null) MonitorService.start(this)
+        }
         if (isChangingConfigurations || visibleSince == 0L) return   // un giro de pantalla no cuenta
         val seconds = ((System.currentTimeMillis() - visibleSince) / 1000).toInt()
         visibleSince = 0L
@@ -2701,6 +2947,7 @@ class MainActivity : AppCompatActivity() {
         private const val COLOR_ORANGE = 0xFFFF9800.toInt()
         private const val COLOR_BLUE = 0xFF4FC3F7.toInt()
         private const val COLOR_GREEN = 0xFF4CAF50.toInt()
+        private const val COLOR_BLUE_DARK = 0xFF1565C0.toInt()
         private const val COLOR_GREY = 0xFF888888.toInt()
 
         private const val OIL_CHECK_MS = 10_000L
@@ -2722,8 +2969,9 @@ class MainActivity : AppCompatActivity() {
         private const val PLACE_PREFIX = "place_"
         private const val MENU_SHOW_HIDDEN = 7
         private const val MENU_CAN_LOG = 8
-        private const val MENU_CANBUS = 9
         private const val MENU_CANDIDATES = 12
+        private const val MENU_BG_WATCH = 14
+        private const val KEY_BG_WATCH = "background_watch"
         private const val MENU_STATS = 13
 
         private const val SCREEN_MAIN = "main"
@@ -2752,8 +3000,6 @@ class MainActivity : AppCompatActivity() {
             "2218E4", "2218DE", "223807", "2218E7", "22508D"
         )
 
-        private const val KEY_CANBUS = "canbus_enabled"
-        private const val KEY_CANBUS_ASKED = "canbus_asked"
         private const val KEY_CANBUS_STARTING = "canbus_starting"
         private const val CRASH_FILE = "last_crash.txt"
         private const val UPDATE_RECHECK_MS = 30 * 60 * 1000L
