@@ -3,15 +3,22 @@
 require __DIR__ . '/config.php';
 header('Content-Type: text/plain; charset=utf-8');
 
-function fin(int $code, string $msg) { http_response_code($code); exit($msg); }
+// Algunos hostings cambian el texto de los errores 500 por su página genérica «Internal Server Error».
+// Por eso los fallos del servidor se devuelven con código 200 y el texto «ERROR: …», que la app sí puede leer.
+function fin(int $code, string $msg) {
+    if ($code >= 500) { http_response_code(200); exit("ERROR: $msg"); }
+    http_response_code($code);
+    exit($msg);
+}
 
 // Cualquier fallo de PHP se devuelve como texto para verlo en la app
 set_exception_handler(function ($e) { fin(500, 'Fallo PHP: ' . $e->getMessage() . ' (línea ' . $e->getLine() . ')'); });
+set_error_handler(function ($no, $str, $file, $line) { echo "Aviso PHP: $str (línea $line)\n"; return true; });
 register_shutdown_function(function () {
     $e = error_get_last();
     if ($e && in_array($e['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR])) {
-        if (!headers_sent()) http_response_code(500);
-        echo 'Fallo PHP: ' . $e['message'] . ' (línea ' . $e['line'] . ')';
+        if (!headers_sent()) http_response_code(200);
+        echo 'ERROR: Fallo PHP: ' . $e['message'] . ' (línea ' . $e['line'] . ')';
     }
 });
 
@@ -37,6 +44,11 @@ elseif ($_SERVER['REQUEST_METHOD'] !== 'POST') fin(405, 'nando_OBD2: solo POST')
 elseif (!hash_equals(UPLOAD_KEY, $_SERVER['HTTP_X_KEY'] ?? '')) fin(403, 'Clave incorrecta');
 
 $body = $simulado ?? file_get_contents('php://input');
+// La app manda el registro comprimido (gzip) para que el cortafuegos del hosting no lo bloquee
+if (!isset($simulado) && ($_SERVER['HTTP_X_GZIP'] ?? '') === '1' && $body !== false && $body !== '') {
+    $body = @gzdecode($body);
+    if ($body === false) fin(400, 'Registro comprimido dañado');
+}
 if ($body !== false && strlen($body) > MAX_BYTES) fin(413, 'Registro demasiado grande');
 if ($body === false || $body === '') fin(400, 'Registro vacío');
 

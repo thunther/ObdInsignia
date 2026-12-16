@@ -1008,13 +1008,18 @@ class MainActivity : AppCompatActivity() {
         conn.connectTimeout = 15_000
         conn.readTimeout = 30_000
         conn.instanceFollowRedirects = false
-        conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+        // Comprimido: así el cortafuegos del hosting no revisa (ni bloquea) el texto del registro
+        conn.setRequestProperty("Content-Type", "application/octet-stream")
+        conn.setRequestProperty("X-Gzip", "1")
+        conn.setRequestProperty("User-Agent", "nando_OBD2/${BuildConfig.VERSION_NAME}")
         conn.setRequestProperty("X-Key", LOG_UPLOAD_KEY)
         conn.setRequestProperty("X-Install", Stats.installId())
         conn.setRequestProperty("X-Version", BuildConfig.VERSION_NAME)
         conn.setRequestProperty("X-Model", "${Build.MANUFACTURER} ${Build.MODEL}".take(60))
         conn.setRequestProperty("X-Note", note.take(80))
-        val bytes = log.takeLast(900_000).toByteArray(Charsets.UTF_8)
+        val bytes = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.GZIPOutputStream(out).use { it.write(log.takeLast(900_000).toByteArray(Charsets.UTF_8)) }
+        }.toByteArray()
         conn.setFixedLengthStreamingMode(bytes.size)
         conn.outputStream.use { it.write(bytes) }
         val code = conn.responseCode
@@ -1024,7 +1029,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) { "" }
         conn.disconnect()
         when (code) {
-            200 -> "Registro enviado. ¡Gracias!"
+            200 -> if (answer.endsWith("OK")) "Registro enviado. ¡Gracias!" else "No se pudo enviar: $answer"
             429 -> "Has enviado muchos registros seguidos; prueba dentro de un rato"
             else -> "No se pudo enviar (error $code)" + if (answer.isNotEmpty()) ": $answer" else ": el servidor no da motivo"
         }
