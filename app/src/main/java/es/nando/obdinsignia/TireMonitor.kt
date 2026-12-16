@@ -24,11 +24,16 @@ class TireMonitor(ctx: Context) {
 
     val lastCalibration: Long get() = prefs.getLong(KEY_CAL_TIME, 0L)
 
-    // Calibración en curso
-    var calibrating = false
+    // Calibración en curso: se guarda para continuar en los siguientes viajes (trayectos cortos o con curvas)
+    var calibrating = prefs.getBoolean(KEY_CALIBRATING, false)
         private set
-    private val calSum = DoubleArray(4)
-    private var calCount = 0
+    private val calSum = prefs.getString(KEY_CAL_SUM, null)
+        ?.split(",")?.mapNotNull { it.toDoubleOrNull() }
+        ?.takeIf { it.size == 4 }?.toDoubleArray() ?: DoubleArray(4)
+    private var calCount = prefs.getInt(KEY_CAL_COUNT, 0)
+
+    /** Progreso de la calibración (0–100) */
+    val calibrationPercent: Int get() = (calCount * 100 / CAL_SAMPLES).coerceAtMost(100)
 
     // Vigilancia del viaje
     private val tripSum = DoubleArray(4)
@@ -44,8 +49,17 @@ class TireMonitor(ctx: Context) {
         calibrating = true
         calSum.fill(0.0)
         calCount = 0
+        saveCalibrationProgress()
         resetTrip()
         status = "Calibrando… 0 %"
+    }
+
+    private fun saveCalibrationProgress() {
+        prefs.edit()
+            .putBoolean(KEY_CALIBRATING, calibrating)
+            .putString(KEY_CAL_SUM, calSum.joinToString(","))
+            .putInt(KEY_CAL_COUNT, calCount)
+            .apply()
     }
 
     fun resetTrip() {
@@ -77,13 +91,16 @@ class TireMonitor(ctx: Context) {
         if (calibrating) {
             for (i in 0 until 4) calSum[i] += ratios[i]
             calCount++
-            status = "Calibrando… ${calCount * 100 / CAL_SAMPLES} % (conduce en recta entre 40 y 120 km/h)"
+            status = "Calibrando… $calibrationPercent % (se completa sola al circular en recta entre 40 y 120 km/h, aunque tarde varios viajes)"
             if (calCount >= CAL_SAMPLES) {
                 val b = DoubleArray(4) { calSum[it] / calCount }
                 save(b)
                 baseline = b
                 calibrating = false
                 status = "Calibrado. Vigilando."
+                saveCalibrationProgress()
+            } else if (calCount % 10 == 0) {
+                saveCalibrationProgress()   // no se pierde el avance si el viaje termina
             }
             return null
         }
@@ -150,6 +167,9 @@ class TireMonitor(ctx: Context) {
         private const val KEY_BASELINE = "tire_baseline"
         private const val KEY_CAL_TIME = "tire_cal_time"
         private const val KEY_REMINDER_DAY = "tire_reminder_day"
+        private const val KEY_CALIBRATING = "tire_calibrating"
+        private const val KEY_CAL_SUM = "tire_cal_sum"
+        private const val KEY_CAL_COUNT = "tire_cal_count"
 
         const val EXPLANATION =
             "Cómo funciona\n" +

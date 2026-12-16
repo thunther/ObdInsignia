@@ -488,6 +488,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             allTiles().filter { it.home == screen }
         }
+        // Aviso de la novedad al principio de la Principal, hasta que se pulse
+        if (screen == SCREEN_MAIN && !prefs.getBoolean(KEY_TIRE_PROMO, false) && !tire.enabled) addTirePromo()
         for (t in tilesHere) {
             if (t.key == KEY_WHEELS) addWheelsBlock() else addTile(t.key, t.label, t.unit, t.custom)
         }
@@ -1527,9 +1529,9 @@ class MainActivity : AppCompatActivity() {
         val wasCalibrating = tire.calibrating
         val suspect = tire.addSample(wheels, values["224031"], values["224075"]?.let { it >= 1 })
         runOnUiThread { tireStatusView?.text = tireStatusText() }
-        if (wasCalibrating && !tire.calibrating) {
-            beep()
-            runOnUiThread { toast("Calibración de ruedas terminada. El control de pinchazos ya está vigilando.") }
+        if (wasCalibrating && !tire.calibrating && !inBackground) {
+            // Sin pitidos ni ventanas: solo un mensaje breve si la app está a la vista
+            runOnUiThread { toast("Control de pinchazos calibrado") }
         }
         if (suspect != null) {
             val name = TireMonitor.NAMES[suspect]
@@ -1599,13 +1601,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Botón de la principal para dar a conocer el control de pinchazos; desaparece al pulsarlo. */
+    private fun addTirePromo() {
+        addFullWidthButton("🛞 NUEVO: control de pinchazos · Toca para configurarlo") {
+            prefs.edit().putBoolean(KEY_TIRE_PROMO, true).apply()
+            buildGrid()
+            AlertDialog.Builder(this)
+                .setTitle("🛞 Control de pinchazos")
+                .setMessage(TireMonitor.EXPLANATION + "\n\nPuedes activarlo o calibrarlo cuando quieras en la pestaña Frenos.")
+                .setPositiveButton("Activar y calibrar") { _, _ ->
+                    tire.enabled = true
+                    askCalibration()
+                }
+                .setNegativeButton("Ahora no", null)
+                .show()
+        }
+    }
+
     private fun askCalibration() {
         AlertDialog.Builder(this)
             .setTitle("Calibrar ruedas")
             .setMessage(
                 "1. Comprueba y ajusta la presión de las 4 ruedas a la recomendada (en frío).\n" +
-                    "2. Pulsa «Empezar» y conduce con normalidad: la app aprende en recta, entre 40 y 120 km/h, " +
-                    "durante unos 10–15 minutos de conducción válida.\n\n" +
+                    "2. Pulsa «Empezar» y conduce con normalidad: la app aprende sola, sin molestarte, cuando circulas " +
+                    "en recta entre 40 y 120 km/h. Necesita unos 10–15 minutos de conducción válida; si tus trayectos " +
+                    "son cortos o con muchas curvas, se completa en los siguientes viajes.\n\n" +
                     "Hazlo también cada vez que cambies, rotes o infles los neumáticos."
             )
             .setPositiveButton("Empezar") { _, _ ->
@@ -3293,6 +3313,7 @@ class MainActivity : AppCompatActivity() {
 
         private const val KEY_PINNED = "pinned_main"
         private const val KEY_WHEELS = "block_wheels"
+        private const val KEY_TIRE_PROMO = "tire_promo_done"
         /** Ruedas: delantera izq., delantera der., trasera izq., trasera der. */
         private val WHEEL_ORDER = listOf("224051", "224052", "224053", "224054")
 
