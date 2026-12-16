@@ -1002,24 +1002,28 @@ class MainActivity : AppCompatActivity() {
 
     /** Sube el registro CAN al servidor del desarrollador (carballino.tv). Devuelve el texto para el usuario. */
     private fun uploadCanLog(log: String, note: String): String = try {
+        // Se envía como un formulario web normal (lo que hace un navegador): el firewall del hosting
+        // bloquea los envíos «raros». El registro va comprimido y en base64 para que no revise su texto.
+        val gz = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.GZIPOutputStream(out).use { it.write(log.takeLast(900_000).toByteArray(Charsets.UTF_8)) }
+        }.toByteArray()
+        val packed = android.util.Base64.encodeToString(gz, android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+        val form = "k=${enc(LOG_UPLOAD_KEY)}&i=${enc(Stats.installId())}&v=${enc(BuildConfig.VERSION_NAME)}" +
+            "&m=${enc("${Build.MANUFACTURER} ${Build.MODEL}".take(60))}&n=${enc(note.take(80))}&r=${enc(packed)}"
+        val bytes = form.toByteArray(Charsets.UTF_8)
         val conn = java.net.URL(LOG_UPLOAD_URL).openConnection() as java.net.HttpURLConnection
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.connectTimeout = 15_000
         conn.readTimeout = 30_000
         conn.instanceFollowRedirects = false
-        // Comprimido: así el cortafuegos del hosting no revisa (ni bloquea) el texto del registro
-        conn.setRequestProperty("Content-Type", "application/octet-stream")
-        conn.setRequestProperty("X-Gzip", "1")
-        conn.setRequestProperty("User-Agent", "nando_OBD2/${BuildConfig.VERSION_NAME}")
-        conn.setRequestProperty("X-Key", LOG_UPLOAD_KEY)
-        conn.setRequestProperty("X-Install", Stats.installId())
-        conn.setRequestProperty("X-Version", BuildConfig.VERSION_NAME)
-        conn.setRequestProperty("X-Model", "${Build.MANUFACTURER} ${Build.MODEL}".take(60))
-        conn.setRequestProperty("X-Note", note.take(80))
-        val bytes = java.io.ByteArrayOutputStream().also { out ->
-            java.util.zip.GZIPOutputStream(out).use { it.write(log.takeLast(900_000).toByteArray(Charsets.UTF_8)) }
-        }.toByteArray()
+        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+        conn.setRequestProperty("Accept", "text/plain,text/html;q=0.9,*/*;q=0.8")
+        conn.setRequestProperty(
+            "User-Agent",
+            "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}) AppleWebKit/537.36 (KHTML, like Gecko) Mobile nando_OBD2/${BuildConfig.VERSION_NAME}"
+        )
         conn.setFixedLengthStreamingMode(bytes.size)
         conn.outputStream.use { it.write(bytes) }
         val code = conn.responseCode

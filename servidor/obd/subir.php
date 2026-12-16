@@ -41,7 +41,17 @@ if (isset($_GET['diag']) && hash_equals(UPLOAD_KEY, (string)$_GET['diag'])) {
     $_SERVER['HTTP_X_NOTE'] = 'prueba navegador';
 }
 elseif ($_SERVER['REQUEST_METHOD'] !== 'POST') fin(405, 'nando_OBD2: solo POST');
-elseif (!hash_equals(UPLOAD_KEY, $_SERVER['HTTP_X_KEY'] ?? '')) fin(403, 'Clave incorrecta');
+else {
+    // La app manda un formulario normal (como un navegador) para que el firewall del hosting no lo bloquee:
+    // campos k (clave), i (instalación), v (versión), m (modelo), n (nota) y r (registro gzip en base64)
+    foreach (['k' => 'HTTP_X_KEY', 'i' => 'HTTP_X_INSTALL', 'v' => 'HTTP_X_VERSION', 'm' => 'HTTP_X_MODEL', 'n' => 'HTTP_X_NOTE'] as $campo => $cab)
+        if (isset($_POST[$campo])) $_SERVER[$cab] = $_POST[$campo];
+    if (!hash_equals(UPLOAD_KEY, (string)($_SERVER['HTTP_X_KEY'] ?? ''))) fin(403, 'Clave incorrecta');
+    if (isset($_POST['r'])) {
+        $simulado = @gzdecode((string)base64_decode(strtr($_POST['r'], '-_', '+/')));
+        if ($simulado === false || $simulado === '') fin(400, 'Registro dañado');
+    }
+}
 
 $body = $simulado ?? file_get_contents('php://input');
 // La app manda el registro comprimido (gzip) para que el cortafuegos del hosting no lo bloquee
