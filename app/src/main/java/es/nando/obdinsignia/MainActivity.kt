@@ -1018,11 +1018,15 @@ class MainActivity : AppCompatActivity() {
         conn.setFixedLengthStreamingMode(bytes.size)
         conn.outputStream.use { it.write(bytes) }
         val code = conn.responseCode
+        val answer = try {
+            (if (code >= 400) conn.errorStream else conn.inputStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                .replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(150)
+        } catch (e: Exception) { "" }
         conn.disconnect()
         when (code) {
             200 -> "Registro enviado. ¡Gracias!"
             429 -> "Has enviado muchos registros seguidos; prueba dentro de un rato"
-            else -> "No se pudo enviar (error $code)"
+            else -> "No se pudo enviar (error $code)" + if (answer.isNotEmpty()) ": $answer" else ": el servidor no da motivo"
         }
     } catch (e: Exception) {
         "No se pudo enviar: sin conexión a Internet"

@@ -5,14 +5,42 @@ header('Content-Type: text/plain; charset=utf-8');
 
 function fin(int $code, string $msg) { http_response_code($code); exit($msg); }
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') fin(405, 'nando_OBD2: solo POST');
-if (!hash_equals(UPLOAD_KEY, $_SERVER['HTTP_X_KEY'] ?? '')) fin(403, 'Clave incorrecta');
+// Cualquier fallo de PHP se devuelve como texto para verlo en la app
+set_exception_handler(function ($e) { fin(500, 'Fallo PHP: ' . $e->getMessage() . ' (línea ' . $e->getLine() . ')'); });
+register_shutdown_function(function () {
+    $e = error_get_last();
+    if ($e && in_array($e['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR])) {
+        if (!headers_sent()) http_response_code(500);
+        echo 'Fallo PHP: ' . $e['message'] . ' (línea ' . $e['line'] . ')';
+    }
+});
 
-$body = file_get_contents('php://input', false, null, 0, MAX_BYTES + 1);
+// Diagnóstico: subir.php?diag=CLAVE muestra si la carpeta de registros se puede escribir
+if (isset($_GET['diag']) && hash_equals(UPLOAD_KEY, (string)$_GET['diag'])) {
+    $d = REG_DIR;
+    echo "PHP " . PHP_VERSION . "\n";
+    echo "Carpeta: $d\n";
+    echo "Existe: " . (is_dir($d) ? 'sí' : 'no') . "\n";
+    if (!is_dir($d)) echo "Se puede crear: " . (@mkdir($d, 0755, true) ? 'sí (creada)' : 'NO') . "\n";
+    echo "Se puede escribir: " . (is_writable($d) ? 'sí' : 'NO') . "\n";
+    $t = @file_put_contents("$d/.prueba", 'ok');
+    echo "Prueba de escritura: " . ($t ? 'OK' : 'FALLA') . "\n";
+    @unlink("$d/.prueba");
+    $e = error_get_last(); if ($e) echo "Último error: " . $e['message'] . "\n";
+    if (!isset($_GET['simular'])) exit;
+    // subir.php?diag=CLAVE&simular=1 hace un envío de prueba completo sin la app
+    echo "\nSimulando envío…\n";
+    $simulado = "REGISTRO DE PRUEBA desde el navegador\n========== prueba ON ==========\n";
+    $_SERVER['HTTP_X_NOTE'] = 'prueba navegador';
+}
+elseif ($_SERVER['REQUEST_METHOD'] !== 'POST') fin(405, 'nando_OBD2: solo POST');
+elseif (!hash_equals(UPLOAD_KEY, $_SERVER['HTTP_X_KEY'] ?? '')) fin(403, 'Clave incorrecta');
+
+$body = $simulado ?? file_get_contents('php://input');
+if ($body !== false && strlen($body) > MAX_BYTES) fin(413, 'Registro demasiado grande');
 if ($body === false || $body === '') fin(400, 'Registro vacío');
-if (strlen($body) > MAX_BYTES) fin(413, 'Registro demasiado grande');
 
-if (!is_dir(REG_DIR) && !mkdir(REG_DIR, 0750, true)) fin(500, 'No se puede crear la carpeta');
+if (!is_dir(REG_DIR) && !@mkdir(REG_DIR, 0755, true)) fin(500, 'No se puede crear la carpeta registros');
 
 // Límite de envíos por conexión (la IP no se guarda, solo un resumen irreversible)
 $ip = substr(hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . UPLOAD_KEY), 0, 8);
@@ -28,7 +56,10 @@ $nota = $limpio($_SERVER['HTTP_X_NOTE'] ?? '', 80);
 
 $nombre = date('Ymd-His') . '_' . str_replace(' ', '', $inst) . '_' . bin2hex(random_bytes(3)) . "_$ip.txt";
 $cabecera = "Recibido: " . date('Y-m-d H:i:s') . "\nInstalación: $inst\nVersión app: $ver\nPantalla: $modelo\nNota: $nota\n\n";
-if (file_put_contents(REG_DIR . "/$nombre", $cabecera . $body, LOCK_EX) === false) fin(500, 'No se pudo guardar');
+if (@file_put_contents(REG_DIR . "/$nombre", $cabecera . $body) === false) {
+    $e = error_get_last();
+    fin(500, 'No se pudo guardar el registro' . ($e ? ': ' . $e['message'] : ''));
+}
 
 // Mantener como mucho MAX_FILES registros
 $todos = glob(REG_DIR . '/*.txt') ?: [];
