@@ -938,11 +938,11 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(4), dp(16), 0)
             addView(function)
             addView(Button(this@MainActivity).apply {
-                text = "ON"
+                setText("ON")   // «text» aquí sería la variable del registro
                 setOnClickListener { mark("ON") }
             })
             addView(Button(this@MainActivity).apply {
-                text = "OFF"
+                setText("OFF")   // «text» aquí sería la variable del registro
                 setOnClickListener { mark("OFF") }
             })
         }
