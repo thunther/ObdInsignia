@@ -117,8 +117,12 @@ class CanBusService : Service() {
                 if (arg1 in 0..300) canData = canData.copy(connected = true, speed = arg1)
             }
             TwCanBus.MSG_VOLT -> if (arg1 == 0 && b.size > 1 && (b[0] and 0x80) == 0) {
+                // Tensión ×100 (dos decimales): llega cada ~10 s
                 val v = ((b[0] and 0x7F) * 256 + b[1]) * 0.01f
-                if (v in 5f..20f) canData = canData.copy(connected = true, volt = v)
+                if (v in 5f..20f) {
+                    preciseVoltAt = System.currentTimeMillis()
+                    canData = canData.copy(connected = true, volt = v)
+                }
             }
             TwCanBus.MSG_GM -> when (arg1) {
                 // Luces de cruce/posición: byte 0, bit 7
@@ -147,7 +151,10 @@ class CanBusService : Service() {
                     )
                     val t = signed(b[2])
                     if (t in -39..79) canData = canData.copy(connected = true, ambientTemp = t.toFloat())
-                    if (b[1] > 50) canData = canData.copy(volt = b[1] / 10f)
+                    // Tensión con un decimal: solo si la caja no manda la precisa (0x50C)
+                    if (b[1] > 50 && System.currentTimeMillis() - preciseVoltAt > 30_000) {
+                        canData = canData.copy(volt = b[1] / 10f)
+                    }
                     // Cuentakilómetros: bytes 5-7
                     if (b.size > 7) {
                         val km = b[5] * 65536 + b[6] * 256 + b[7]
@@ -163,6 +170,7 @@ class CanBusService : Service() {
 
     /** Marcha atrás quitada: dejan de llegar los mensajes de los sensores de aparcamiento. */
     private var lastReverseAt = 0L
+    private var preciseVoltAt = 0L
     private fun checkReverseEnded() {
         if (canData.reverse == true && System.currentTimeMillis() - lastReverseAt > 1500) {
             canData = canData.copy(reverse = false)

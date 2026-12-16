@@ -7,7 +7,9 @@ data class DtcResult(
     val error: String?,
     val permanent: List<String>? = null,
     val readiness: Readiness? = null,
-    val clearStats: ClearStats? = null
+    val clearStats: ClearStats? = null,
+    /** Códigos propios de GM (servicio $A9) que no salen por los modos 03/07 */
+    val gm: List<String>? = null
 )
 
 object Dtc {

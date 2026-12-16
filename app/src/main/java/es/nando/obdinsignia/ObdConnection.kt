@@ -131,6 +131,8 @@ class ObdConnection(private val device: BluetoothDevice) {
         sendQuiet("ATCAF1")
         sendQuiet("ATCRA")
         sendQuiet("ATH0")
+        sendQuiet("ATST32")
+        sendQuiet("ATAT1")
         currentHeader = null
     }
 
@@ -152,13 +154,18 @@ class ObdConnection(private val device: BluetoothDevice) {
      */
     @Synchronized
     fun gmlanReadDtcs(requestId: Int): List<Pair<Int, Int>>? {
-        val low = String.format("%02X", requestId and 0xFF)
+        // Motor (7E0): responde por 7E8 y manda los códigos por 5E8. Resto (24x): por 64x y 54x.
+        val low = String.format("%02X", (if (requestId >= 0x7E0) requestId + 8 else requestId) and 0xFF)
         try {
             send("ATCAF0")                                  // tramas en bruto: hay que poner el byte de longitud
             send(String.format("ATSH%03X", requestId))
-            send("ATCRAX$low")                              // acepta 0x54x (códigos) y 0x64x (respuestas)
+            send("ATCRAX$low")                              // acepta 0x5xx (códigos) y 0x6xx/0x7xx (respuestas)
+            // La centralita suele contestar «espera» (7F A9 78) y manda los códigos un rato después:
+            // se amplía la espera del adaptador para no cortar antes de que lleguen
+            sendQuiet("ATAT0")
+            sendQuiet("ATSTFF")
             currentHeader = null
-            val raw = send("03A98112", 3000)
+            val raw = send("03A98112", 6000)
             val result = mutableListOf<Pair<Int, Int>>()
             var negative = false
             for (line in raw.split('\n')) {
@@ -170,7 +177,8 @@ class ObdConnection(private val device: BluetoothDevice) {
                         val dtc = (b[1] shl 8) or b[2]
                         if (dtc != 0) result.add(dtc to b[3])
                     }
-                    b.size >= 3 && b[1] == 0x7F && b[2] == 0xA9 -> negative = true
+                    // 7F A9 xx: rechazo, salvo 78 («espera, ahora te lo mando»)
+                    b.size >= 3 && b[1] == 0x7F && b[2] == 0xA9 && b.getOrNull(3) != 0x78 -> negative = true
                 }
             }
             return if (negative && result.isEmpty()) null else result
@@ -179,16 +187,72 @@ class ObdConnection(private val device: BluetoothDevice) {
         }
     }
 
+    /**
+     * Pregunta a la vez a todos los módulos del bus (petición funcional $1A B0 a la dirección 0x101).
+     * Devuelve pares (id de petición 0x24x, dirección de diagnóstico GM). Vacío si nadie contesta.
+     */
+    @Synchronized
+    fun gmlanDiscover(): List<Pair<Int, Int>> {
+        val found = linkedMapOf<Int, Int>()
+        try {
+            send("ATCAF0")
+            send("ATH1")
+            send("ATSH101")
+            send("ATCRA6XX")
+            sendQuiet("ATAT0")
+            sendQuiet("ATSTFF")
+            currentHeader = null
+            val raw = try { send("FE021AB0", 4000) } catch (e: ObdTimeoutException) { "" }
+            for (line in raw.split('\n')) {
+                val hex = line.replace(" ", "").uppercase()
+                if (hex.length < 11 || !hex.matches(Regex("[0-9A-F]+"))) continue
+                val id = hex.substring(0, 3).toIntOrNull(16) ?: continue
+                val data = hex.substring(3)
+                // 03 5A B0 <dirección>
+                if (id in 0x640..0x6FF && data.startsWith("035AB0")) {
+                    found[id - 0x400] = data.substring(6, 8).toInt(16)
+                }
+            }
+        } finally {
+            restoreDefaults()
+        }
+        return found.toList()
+    }
+
+    /** ¿Es un adaptador con chip STN (vLinker MC/FS, OBDLink…)? Esos pueden cambiar al bus de confort. */
+    @Synchronized
+    fun isStn(): Boolean = try {
+        send("STI", 1500).uppercase().contains("STN")
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * Bus de confort GM (MS-CAN, 95 kbit/s): climatizador, cuadro, airbag, aparcamiento…
+     * Solo con chip STN. Al terminar hay que volver con [useMsCan] (false).
+     */
+    @Synchronized
+    fun useMsCan(on: Boolean): Boolean = try {
+        val r = send(if (on) "STP63" else "ATSP6", 2000)
+        currentHeader = null
+        r.contains("OK")
+    } catch (e: Exception) {
+        false
+    }
+
     /** Borra los códigos de un módulo (GMLAN $04). true si el módulo lo confirma ($44). */
     @Synchronized
     fun gmlanClearDtcs(requestId: Int): Boolean {
-        val rx = String.format("%03X", requestId + 0x400)
+        // Motor (7E0) responde por 7E8; el resto (24x) por 64x
+        val rx = String.format("%03X", if (requestId >= 0x7E0) requestId + 8 else requestId + 0x400)
         try {
             send("ATCAF0")
             send(String.format("ATSH%03X", requestId))
             send("ATCRA$rx")
+            sendQuiet("ATAT0")
+            sendQuiet("ATSTFF")
             currentHeader = null
-            val raw = send("0104", 3000).replace(" ", "").replace("\n", "")
+            val raw = send("0104", 5000).replace(" ", "").replace("\n", "")
             return raw.startsWith("0144") || raw.contains("0144")
         } finally {
             restoreDefaults()

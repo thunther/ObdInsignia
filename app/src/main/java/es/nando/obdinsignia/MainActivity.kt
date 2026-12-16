@@ -348,7 +348,6 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_SCANNER, 2, "Escáner de PIDs")
                 menu.add(0, MENU_VEHICLE, 3, "Ajustes del vehículo")
                 menu.add(0, MENU_VIN, 3, "Datos del vehículo (VIN)")
-                menu.add(0, MENU_MODULES, 4, "Módulos: ABS, airbag… (beta)")
                 menu.add(0, MENU_IMPORT, 5, "Importar / exportar PIDs")
                 menu.add(0, MENU_CANDIDATES, 5, "Candidatos (avanzado)")
                 if (Stats.available) menu.add(0, MENU_STATS, 8,
@@ -369,7 +368,6 @@ class MainActivity : AppCompatActivity() {
                         MENU_SCANNER -> withPassword { showScanner() }
                         MENU_VEHICLE -> showVehicleSettings()
                         MENU_VIN -> showVehicleInfo()
-                        MENU_MODULES -> showModules()
                         MENU_IMPORT -> showImportExport()
                         MENU_STATS -> {
                             val on = Stats.consent() != true
@@ -799,6 +797,8 @@ class MainActivity : AppCompatActivity() {
 
     /** RPM de la caja CANbus: si llegan, el reloj de RPM usa estas y no las del OBD. */
     @Volatile private var carRpmAt = 0L
+    @Volatile private var carVoltAt = 0L
+    private fun carVoltFresh() = car.volt != null && System.currentTimeMillis() - carVoltAt < 30_000
     private fun carRpmFresh() = car.rpm != null && System.currentTimeMillis() - carRpmAt < 2000
 
     private fun applyCarData(d: TopWayCar.CarData) {
@@ -823,6 +823,14 @@ class MainActivity : AppCompatActivity() {
             updateRpmGauge(v)
         }
         d.totalKm?.let { checkKmMilestone(it.toLong()) }
+
+        // Batería: si la da la caja CANbus, se usa esa (con dos decimales) y no la del OBD
+        d.volt?.let { volt ->
+            carVoltAt = System.currentTimeMillis()
+            val v = volt.toDouble()
+            show(KEY_VOLT, fmt(v, 2), colorFor(KEY_VOLT, v))
+            updateGauge(KEY_VOLT, null, v)
+        }
 
         // Testigo de aceite con el aviso del propio coche. Solo nos fiamos de él cuando lo hemos
         // visto encenderse alguna vez (contacto puesto y motor parado): si la caja CANbus no
@@ -2422,7 +2430,7 @@ class MainActivity : AppCompatActivity() {
                 else if (coolantNow > 75) thermoReached75 = true
                 if (nowMs - lastCoolantRead >= 120_000) lastCoolantRead = nowMs
             }
-            if (isVisible(KEY_VOLT, SCREEN_BAT)) {
+            if (isVisible(KEY_VOLT, SCREEN_BAT) && !carVoltFresh()) {
                 val volts = conn.readVoltage()
                 show(KEY_VOLT, fmt(volts, 1), colorFor(KEY_VOLT, volts))
                 updateGauge(KEY_VOLT, null, volts)
@@ -2778,24 +2786,25 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- Módulos GMLAN
 
-    private fun showModules() {
-        val conn = connection
-        if (conn == null) {
-            toast("Conecta primero el adaptador")
-            return
-        }
+    /**
+     * Sección «Resto de módulos» de Códigos de avería: busca los módulos GMLAN (ABS, airbag, carrocería,
+     * cuadro, climatizador…) en el bus principal y, con adaptadores STN, también en el de confort.
+     * Devuelve la vista y una función para cancelar la búsqueda al cerrar.
+     */
+    private fun modulesSection(conn: ObdConnection): Pair<LinearLayout, () -> Unit> {
         val info = makeText(
-            "Busca los módulos del coche que hablan GMLAN (ABS, airbag, carrocería, cuadro…) y lee sus códigos.\n\n" +
-                "Con el contacto puesto. Las lecturas normales se pausan mientras esta ventana está abierta. " +
-                "Algunos módulos (radio, climatizador) van en otro bus y el vLinker no los alcanza.",
+            "ABS, airbag, carrocería, cuadro, climatizador, aparcamiento… Tarda unos segundos. Con el contacto puesto.",
             14f, 0xFFDDDDDD.toInt()
         ).apply { gravity = Gravity.START }
         val progress = makeText("", 15f, Color.WHITE).apply { gravity = Gravity.START }
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val btnScan = Button(this).apply { text = "Buscar módulos y leer códigos" }
+        val btnScan = Button(this).apply { text = "Buscar en todos los módulos" }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(makeText("Resto de módulos", 18f, 0xFFFF9800.toInt()).apply {
+                gravity = Gravity.START
+                setPadding(0, dp(20), 0, dp(4))
+            })
             addView(info)
             addView(btnScan)
             addView(progress)
@@ -2807,47 +2816,82 @@ class MainActivity : AppCompatActivity() {
             btnScan.isEnabled = false
             results.removeAllViews()
             job = lifecycleScope.launch(Dispatchers.IO) {
-                val found = mutableListOf<Pair<Int, List<Pair<Int, Int>>?>>()
+                val found = mutableListOf<FoundModule>()
+                var msCan = false
                 try {
-                    for (id in GMLAN_REQUEST_IDS) {
+                    // 2) Bus principal: se pregunta a todos a la vez; si nadie contesta, uno a uno
+                    runOnUiThread { progress.text = "Buscando módulos…" }
+                    var main = conn.gmlanDiscover()
+                    if (main.isEmpty()) main = GMLAN_REQUEST_IDS.filter { isActive && conn.gmlanProbe(it) }.map { it to -1 }
+                    for ((id, addr) in main) {
                         if (!isActive) break
-                        runOnUiThread { progress.text = String.format("Buscando 0x%03X… · %d encontrados", id, found.size) }
-                        if (conn.gmlanProbe(id)) found.add(id to conn.gmlanReadDtcs(id))
+                        runOnUiThread { progress.text = "Leyendo ${moduleName(id, addr)}… · ${found.size} encontrados" }
+                        found.add(FoundModule(id, addr, false, conn.gmlanReadDtcs(id)))
+                    }
+
+                    // 3) Bus de confort (climatizador, cuadro, airbag…): solo adaptadores STN como el vLinker MC
+                    if (isActive && conn.isStn() && conn.useMsCan(true)) {
+                        msCan = true
+                        runOnUiThread { progress.text = "Buscando en el bus de confort…" }
+                        for ((id, addr) in conn.gmlanDiscover()) {
+                            if (!isActive) break
+                            runOnUiThread { progress.text = "Leyendo ${moduleName(id, addr)}… · ${found.size} encontrados" }
+                            found.add(FoundModule(id, addr, true, conn.gmlanReadDtcs(id)))
+                        }
                     }
                 } catch (e: IOException) {
                     runOnUiThread { progress.text = "Error: ${e.message}" }
                 } finally {
-                    try { conn.restoreDefaults() } catch (e: IOException) { }
+                    try {
+                        if (msCan) conn.useMsCan(false)
+                        conn.restoreDefaults()
+                    } catch (e: IOException) { }
                 }
                 withContext(Dispatchers.Main) {
                     btnScan.isEnabled = true
                     progress.text = if (found.isEmpty()) "No ha respondido ningún módulo GMLAN." else "${found.size} módulos encontrados."
-                    for ((id, codes) in found) addModuleView(results, conn, id, codes) { scan() }
+                    for (m in found) addModuleView(results, conn, m) { scan() }
+                    if (found.any { !it.codes.isNullOrEmpty() }) results.addView(Button(this@MainActivity).apply {
+                        text = "Borrar los códigos de todos los módulos"
+                        setOnClickListener { confirmClearAllModules(conn, found) { scan() } }
+                    })
                 }
             }
         }
 
         btnScan.setOnClickListener { scan() }
-        modulesOpen = true
-        AlertDialog.Builder(this)
-            .setTitle("Módulos (beta)")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setNegativeButton("Cerrar", null)
-            .setOnDismissListener {
-                job?.cancel()
-                modulesOpen = false
-            }
-            .show()
+        return box to { job?.cancel() }
+    }
+
+    /** Módulo encontrado: id de petición, dirección GM (-1 si no se sabe), bus de confort y sus códigos. */
+    private data class FoundModule(val id: Int, val address: Int, val msCan: Boolean, val codes: List<Pair<Int, Int>>?)
+
+    /** Nombre por la dirección de diagnóstico GM (la misma en todos los Opel/GM de esa época). */
+    private fun moduleName(id: Int, address: Int): String = when (address) {
+        0x11 -> "Motor (ECM)"
+        0x18 -> "Cambio automático (TCM)"
+        0x28 -> "Frenos ABS/ESP (EBCM)"
+        0x32 -> "Dirección asistida"
+        0x40 -> "Carrocería (BCM)"
+        0x58 -> "Airbag (SDM)"
+        0x60 -> "Cuadro de instrumentos"
+        0x99 -> "Climatizador"
+        0xBB -> "Ayuda al aparcamiento"
+        else -> String.format("Módulo 0x%03X", id) + if (address >= 0) String.format(" (dir. %02X)", address) else ""
     }
 
     private fun addModuleView(
         box: LinearLayout,
         conn: ObdConnection,
-        moduleId: Int,
-        codes: List<Pair<Int, Int>>?,
+        module: FoundModule,
         onCleared: () -> Unit
     ) {
-        box.addView(makeText(String.format("Módulo 0x%03X", moduleId), 18f, 0xFFFF9800.toInt()).apply {
+        val moduleId = module.id
+        val codes = module.codes
+        val title = moduleName(module.id, module.address) +
+            (if (module.address in listOf(0x11, 0x18, 0x28, 0x32, 0x40, 0x58, 0x60, 0x99, 0xBB)) String.format("  · 0x%03X", module.id) else "") +
+            if (module.msCan) "  · bus de confort" else ""
+        box.addView(makeText(title, 18f, 0xFFFF9800.toInt()).apply {
             gravity = Gravity.START
             setPadding(0, dp(14), 0, dp(2))
         })
@@ -2872,15 +2916,52 @@ class MainActivity : AppCompatActivity() {
                 }
                 box.addView(Button(this).apply {
                     text = "Borrar códigos de este módulo"
-                    setOnClickListener { confirmClearModule(conn, moduleId, onCleared) }
+                    setOnClickListener { confirmClearModule(conn, module, onCleared) }
                 })
             }
         }
     }
 
-    private fun confirmClearModule(conn: ObdConnection, id: Int, onDone: () -> Unit) {
+    /** Borra un módulo; si está en el bus de confort, cambia a ese bus y vuelve después. */
+    private fun clearModule(conn: ObdConnection, m: FoundModule): Boolean {
+        if (!m.msCan) return conn.gmlanClearDtcs(m.id)
+        if (!conn.useMsCan(true)) return false
+        return try { conn.gmlanClearDtcs(m.id) } finally { conn.useMsCan(false) }
+    }
+
+    private fun confirmClearAllModules(conn: ObdConnection, modules: List<FoundModule>, onDone: () -> Unit) {
+        val withCodes = modules.filter { !it.codes.isNullOrEmpty() }
         AlertDialog.Builder(this)
-            .setTitle(String.format("¿Borrar los códigos del módulo 0x%03X?", id))
+            .setTitle("¿Borrar los códigos de todos los módulos?")
+            .setMessage(
+                "Se borrarán los códigos de: " + withCodes.joinToString(", ") { moduleName(it.id, it.address) } + ".\n\n" +
+                    "Hazlo con el contacto puesto y el motor parado.\n\n" +
+                    "Borrar no repara nada: si la avería sigue, el código volverá. " +
+                    "Si hay códigos del airbag o de los frenos, revisa la causa en un taller antes de borrar."
+            )
+            .setPositiveButton("Borrar todos") { _, _ ->
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val failed = mutableListOf<String>()
+                    for (m in withCodes) {
+                        val ok = try { clearModule(conn, m) } catch (e: IOException) { false }
+                        if (!ok) failed.add(moduleName(m.id, m.address))
+                    }
+                    try { conn.restoreDefaults() } catch (e: IOException) { }
+                    Stats.track("codigos_borrados", mapOf("modulos" to withCodes.size, "fallidos" to failed.size))
+                    withContext(Dispatchers.Main) {
+                        toast(if (failed.isEmpty()) "Códigos borrados en ${withCodes.size} módulos"
+                              else "No confirmaron el borrado: " + failed.joinToString(", "))
+                        onDone()
+                    }
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun confirmClearModule(conn: ObdConnection, module: FoundModule, onDone: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("¿Borrar los códigos de ${moduleName(module.id, module.address)}?")
             .setMessage(
                 "Hazlo con el contacto puesto y el motor parado.\n\n" +
                     "Borrar no repara nada: si la avería sigue, el código volverá. " +
@@ -2888,7 +2969,7 @@ class MainActivity : AppCompatActivity() {
             )
             .setPositiveButton("Borrar") { _, _ ->
                 lifecycleScope.launch(Dispatchers.IO) {
-                    val ok = try { conn.gmlanClearDtcs(id) } catch (e: IOException) { false }
+                    val ok = try { clearModule(conn, module) } catch (e: IOException) { false }
                     withContext(Dispatchers.Main) {
                         toast(if (ok) "Códigos borrados" else "El módulo no confirmó el borrado")
                         onDone()
@@ -3258,16 +3339,29 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(8), dp(20), dp(8))
             addView(makeText("Leyendo…", 16f, Color.WHITE))
         }
-        val scroll = ScrollView(this).apply { addView(list) }
+        val (modules, cancelModules) = modulesSection(conn)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(makeText("Motor", 20f, Color.WHITE).apply {
+                gravity = Gravity.START
+                setPadding(dp(20), dp(4), dp(20), 0)
+            })
+            addView(list)
+            addView(modules.apply { setPadding(dp(20), 0, dp(20), dp(12)) })
+        }
+        val scroll = ScrollView(this).apply { addView(root) }
 
         dtcOpen = true
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Diagnóstico del motor")
+            .setTitle("Códigos de avería")
             .setView(scroll)
             .setPositiveButton("Leer de nuevo", null)
-            .setNeutralButton("Borrar códigos", null)
+            .setNeutralButton("Borrar códigos del motor", null)
             .setNegativeButton("Cerrar", null)
-            .setOnDismissListener { dtcOpen = false }
+            .setOnDismissListener {
+                cancelModules()
+                dtcOpen = false
+            }
             .create()
 
         fun refresh() {
@@ -3308,6 +3402,11 @@ class MainActivity : AppCompatActivity() {
             pending = Dtc.parse(conn.query(STD_HEADER, "07", 5000)),
             error = null,
             permanent = try { Dtc.parse(conn.query(STD_HEADER, "0A", 5000)) } catch (e: ObdTimeoutException) { null },
+            gm = try {
+                conn.gmlanReadDtcs(0x7E0)?.map { (dtc, _) -> Dtc.decode(dtc shr 8, dtc and 0xFF) }
+            } catch (e: Exception) {
+                null
+            },
             readiness = readiness,
             clearStats = ClearStats(
                 kmWithMil = twoBytes("0121"),
@@ -3331,7 +3430,9 @@ class MainActivity : AppCompatActivity() {
         addDtcSection(box, "Pendientes", r.pending)
         // Permanentes: solo si la centralita los soporta (modo 0A)
         if (r.permanent != null) addDtcSection(box, "Permanentes (no se borran con la app)", r.permanent)
-        if (!r.stored.isNullOrEmpty() || !r.pending.isNullOrEmpty() || !r.permanent.isNullOrEmpty()) {
+        // Códigos GM del motor ($A9): a veces hay alguno guardado que no sale como confirmado ni pendiente
+        if (r.gm != null) addDtcSection(box, "Guardados en la centralita (GM)", r.gm)
+        if (!r.stored.isNullOrEmpty() || !r.pending.isNullOrEmpty() || !r.permanent.isNullOrEmpty() || !r.gm.isNullOrEmpty()) {
             box.addView(makeText("Toca un código para buscarlo en internet.", 13f, 0xFFAAAAAA.toInt()).apply {
                 setPadding(0, dp(16), 0, 0)
             })
@@ -3443,7 +3544,10 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Borrar") { _, _ ->
                 lifecycleScope.launch(Dispatchers.IO) {
                     val ok = try {
-                        conn.query(STD_HEADER, "04", 5000) != null
+                        val obd = conn.query(STD_HEADER, "04", 5000) != null
+                        // También los códigos propios de GM guardados en la centralita
+                        val gm = try { conn.gmlanClearDtcs(0x7E0) } catch (e: ObdTimeoutException) { false }
+                        obd || gm
                     } catch (e: IOException) {
                         false
                     }

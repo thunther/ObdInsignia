@@ -36,9 +36,10 @@ Algunas casillas llevan un marco que se va llenando como una aguja y cambia de c
 ### Segundo plano
 Con la app minimizada (por ejemplo, con el navegador GPS delante) sigue vigilando: muestra la notificación «Vigilar en segundo plano avisos y posibles fallos» y saca **avisos flotantes** de unos segundos sobre la otra app. Se puede desactivar en los ajustes.
 
-### Diagnóstico
-- Lectura y borrado de **códigos de avería** con su descripción en español y gravedad.
-- Estado de los monitores de preparación (readiness).
+### Códigos de avería
+- **Motor**: códigos confirmados, pendientes, permanentes y los propios de GM guardados en la centralita, con descripción en español y gravedad; borrado de códigos.
+- Estado para la ITV (monitores de preparación).
+- **Resto de módulos** (ABS/ESP, carrocería, airbag, cuadro, climatizador, aparcamiento…): búsqueda GMLAN en el bus principal y, con adaptadores STN como el vLinker MC, también en el bus de confort.
 
 ### Avanzado (protegido con contraseña)
 - **+ PID**: nombre, cabecera de la ECU (motor `7E0`, BCM `241`, ABS `243`), comando (`22` + identificador) y fórmula con los bytes A, B, C… de la respuesta, por ejemplo `(A*256+B)/100`. `{A:7}` lee un bit.
