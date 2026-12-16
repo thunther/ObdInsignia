@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nando_OBD2 · Política de privacidad</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.6;
+         max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.8em; margin-bottom: 0.2em; }
+  h2 { font-size: 1.2em; margin-top: 2em; }
+  .fecha { opacity: 0.7; margin-top: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.95em; }
+  th, td { border: 1px solid #8884; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #8881; }
+  a { color: #1a73e8; }
+</style>
+</head>
+<body>
+
+<h1>Política de privacidad de nando_OBD2</h1>
+<p class="fecha">Última actualización: 16 de diciembre de 2026</p>
+
+<p>nando_OBD2 es una aplicación para Android que lee datos del motor, del filtro de partículas (FAP), de la batería
+y de los frenos de un coche mediante un adaptador OBD2 Bluetooth y, si existe, el módulo CANbus de la pantalla del coche.
+Esta página explica qué datos usa la aplicación y qué hace con ellos.</p>
+
+<p><strong>Responsable:</strong> Fernando Alvarez (España), desarrollador de la aplicación.<br>
+<strong>Contacto:</strong> <a href="https://github.com/thunther/ObdInsignia/issues">github.com/thunther/ObdInsignia/issues</a></p>
+
+<h2>1. Resumen</h2>
+<ul>
+  <li>La aplicación <strong>no pide cuenta, ni nombre, ni correo, ni teléfono</strong>.</li>
+  <li><strong>No usa la ubicación</strong>, la cámara, el micrófono, los contactos ni los archivos del teléfono.</li>
+  <li>Los datos del coche se leen y se muestran <strong>solo en el dispositivo</strong>; no se envían a ningún servidor.</li>
+  <li>Solo se envían <strong>estadísticas de uso anónimas</strong>, y únicamente si el usuario lo acepta.</li>
+  <li>No hay publicidad y <strong>no se venden ni se ceden datos</strong> a nadie.</li>
+</ul>
+
+<h2>2. Datos del coche</h2>
+<p>La aplicación se conecta por Bluetooth al adaptador OBD2 y, en pantallas de coche compatibles, al módulo CANbus,
+para leer valores como revoluciones, temperaturas, saturación del FAP, tensión de la batería, velocidad de las ruedas,
+ángulo del volante o estado de luces e intermitentes. Estos valores se muestran en pantalla y algunos ajustes
+(por ejemplo, la calibración de la detección de pinchazos o las preferencias de la aplicación) se guardan
+<strong>solo en la memoria del propio dispositivo</strong>. Se borran al desinstalar la aplicación o al borrar sus datos.</p>
+
+<h2>3. Estadísticas de uso anónimas (opcional)</h2>
+<p>Al abrir la aplicación por primera vez se pregunta si se permite enviar estadísticas anónimas. Si se acepta,
+se usan los servicios de <a href="https://aptabase.com/legal/privacy">Aptabase</a> (servidores en la Unión Europea),
+una herramienta de analítica que no usa cookies ni identificadores publicitarios.</p>
+<table>
+  <tr><th>Qué se envía</th><th>Para qué</th></tr>
+  <tr><td>Eventos de uso: aplicación iniciada, conexión con el adaptador OBD2 (con el protocolo detectado), conexión con el módulo CANbus,
+      avisos mostrados (termostato, posible pinchazo o sensor de rueda, indicando solo la rueda o la temperatura)</td>
+      <td>Saber qué funciones se usan y qué fallos aparecen, para mejorar la aplicación</td></tr>
+  <tr><td>Un identificador aleatorio de instalación de 8 caracteres, creado por la propia aplicación</td>
+      <td>Contar instalaciones sin saber quién es el usuario. No está ligado a la persona, a la cuenta de Google ni al hardware del teléfono</td></tr>
+  <tr><td>Versión de la aplicación, tienda de origen (Google Play o GitHub), estado del módulo CANbus,
+      versión de Android, modelo de dispositivo e idioma</td>
+      <td>Compatibilidad y resolución de errores</td></tr>
+</table>
+<p>Aptabase usa la dirección IP solo de forma momentánea para deducir el país y no la guarda.
+Las estadísticas se pueden desactivar en cualquier momento desde los ajustes de la aplicación; desde ese momento no se envía nada más.</p>
+
+<h2>4. Permisos que usa la aplicación</h2>
+<table>
+  <tr><th>Permiso</th><th>Motivo</th></tr>
+  <tr><td>Bluetooth (dispositivos cercanos)</td><td>Conectar con el adaptador OBD2</td></tr>
+  <tr><td>Internet</td><td>Enviar las estadísticas anónimas si se aceptan y, en la versión de GitHub, comprobar si hay actualizaciones</td></tr>
+  <tr><td>Notificaciones y servicio en primer plano</td><td>Mostrar la notificación «Vigilar en segundo plano avisos y posibles fallos» mientras la aplicación vigila el coche minimizada</td></tr>
+  <tr><td>Mostrar sobre otras aplicaciones</td><td>Enseñar avisos breves (temperatura, aceite, pinchazo…) cuando la aplicación está minimizada</td></tr>
+  <tr><td>Mantener el dispositivo activo</td><td>Que la lectura no se corte mientras se conduce</td></tr>
+</table>
+
+<h2>5. Terceros</h2>
+<p>Además de Aptabase (solo si se aceptan las estadísticas), la versión distribuida fuera de Google Play consulta
+la API pública de GitHub para buscar nuevas versiones; en esa consulta no se envía ningún dato personal.
+La versión de Google Play se actualiza a través de Google Play.</p>
+
+<h2>6. Menores</h2>
+<p>La aplicación está pensada para conductores y no está dirigida a menores de edad. No recoge datos personales de nadie.</p>
+
+<h2>7. Tus derechos</h2>
+<p>Como la aplicación no guarda datos que identifiquen a una persona, no es posible asociar las estadísticas a un usuario concreto.
+Aun así, puedes desactivarlas en los ajustes, borrar los datos de la aplicación desde Android o desinstalarla,
+y escribir al contacto indicado arriba para cualquier consulta. También puedes reclamar ante la
+<a href="https://www.aepd.es">Agencia Española de Protección de Datos</a>.</p>
+
+<h2>8. Cambios</h2>
+<p>Si esta política cambia, se publicará aquí con una nueva fecha de actualización.</p>
+
+</body>
+</html>

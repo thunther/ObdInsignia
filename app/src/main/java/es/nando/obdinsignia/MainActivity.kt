@@ -1736,6 +1736,9 @@ class MainActivity : AppCompatActivity() {
                 else -> RpmZones.GREEN
             }
         }
+        command == "224031" -> GaugeSpec(-500.0, 500.0, "° · ±500") { v ->   // ángulo del volante
+            if (kotlin.math.abs(v) <= 90) RpmZones.GREEN else RpmZones.YELLOW
+        }
         command == "223273" -> GaugeSpec(0.0, 20.0, "kPa · 0–20") { v ->    // presión diferencial FAP
             when {
                 v >= 14 -> RpmZones.RED
@@ -1747,17 +1750,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val gauges = mutableMapOf<String, RpmGaugeDrawable>()
+    private var lastSaturation: Double? = null
 
     private fun updateGauge(key: String, command: String?, v: Double?) {
         val spec = gaugeSpec(key, command) ?: return
         runOnUiThread {
             val g = gauges[key] ?: return@runOnUiThread
+            if (command == "224031") {
+                // Volante: barra desde el centro de arriba hacia el lado del giro
+                g.steeringMode = true
+                g.steer = v?.toFloat() ?: 0f
+                g.barColor = spec.color(v ?: 0.0)
+                return@runOnUiThread
+            }
             if (v == null) {
                 g.fraction = 0f
                 return@runOnUiThread
             }
             g.fraction = ((v - spec.min) / (spec.max - spec.min)).toFloat()
             g.barColor = spec.color(v)
+            if (command == "223275") {
+                // Saturación del FAP: luces hacia arriba 5 s cuando sube; hacia abajo mientras regenera
+                val prev = lastSaturation
+                if (prev != null && v >= prev + 1) g.chase(5000)
+                lastSaturation = v
+                g.reverseChase = lastBannerActive
+            }
         }
     }
 

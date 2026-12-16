@@ -43,6 +43,46 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
     }
     private val path = Path()
     private val part = Path()
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 9 * density
+        strokeCap = Paint.Cap.ROUND
+        color = 0xFFFFFFFF.toInt()
+    }
+
+    /** Secuencia de luces ascendente hasta este momento (ms) */
+    private var chaseUntil = 0L
+    /** Secuencia de luces descendente continua (p. ej. durante la regeneración del FAP) */
+    var reverseChase = false
+        set(v) {
+            if (field != v) {
+                field = v
+                invalidateSelf()
+            }
+        }
+
+    /**
+     * Modo volante: la barra sale del centro de la franja superior y crece hacia el lado del giro.
+     * Los primeros [STEER_TOP] grados llenan la franja de arriba; el resto (hasta [STEER_MAX]) baja por el lateral.
+     */
+    var steeringMode = false
+        set(v) {
+            field = v
+            invalidateSelf()
+        }
+    /** Ángulo del volante en grados (positivo = izquierda, negativo = derecha) */
+    var steer = 0f
+        set(v) {
+            field = v
+            invalidateSelf()
+        }
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+
+    /** Lanza la secuencia de luces ascendente durante [ms] milisegundos. */
+    fun chase(ms: Long = 5000) {
+        chaseUntil = System.currentTimeMillis() + ms
+        invalidateSelf()
+    }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
@@ -62,6 +102,11 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
         path.lineTo(rt, bt)
         canvas.drawPath(path, track)
 
+        if (steeringMode) {
+            drawSteering(canvas, l, t, rt, bt, r)
+            return
+        }
+
         if (fraction > 0f) {
             val pm = PathMeasure(path, false)
             part.reset()
@@ -69,6 +114,66 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
             bar.color = barColor
             canvas.drawPath(part, bar)
         }
+
+        // Secuencia de luces: 4 destellos que recorren el marco (hacia arriba o, al regenerar, hacia abajo)
+        val now = System.currentTimeMillis()
+        val ascending = now < chaseUntil
+        if (ascending || reverseChase) {
+            val pm = PathMeasure(path, false)
+            val len = pm.length
+            val seg = len * 0.06f
+            val phase = (now % 1200L) / 1200f
+            for (k in 0 until 4) {
+                var p = (phase + k * 0.25f) % 1f
+                if (!ascending) p = 1f - p
+                val start = len * p
+                part.reset()
+                pm.getSegment(start, (start + seg).coerceAtMost(len), part, true)
+                glow.color = if (ascending) 0xFFFFFFFF.toInt() else 0xFFFF9800.toInt()
+                glow.alpha = (255 * (0.35f + 0.65f * (k + 1) / 4f)).toInt()
+                canvas.drawPath(part, glow)
+            }
+            invalidateSelf()   // siguiente fotograma
+        }
+    }
+
+    private fun drawSteering(canvas: Canvas, l: Float, t: Float, rt: Float, bt: Float, r: Float) {
+        val cx = (l + rt) / 2f
+        val a = steer.coerceIn(-STEER_MAX, STEER_MAX)
+        val mag = kotlin.math.abs(a)
+        if (mag >= 0.5f) {
+            val left = (a > 0f) == STEER_POSITIVE_LEFT
+            // Medio marco desde el centro de arriba hasta la esquina inferior del lado del giro
+            part.reset()
+            part.moveTo(cx, t)
+            if (left) {
+                part.lineTo(l + r, t)
+                part.arcTo(RectF(l, t, l + 2 * r, t + 2 * r), 270f, -90f)
+                part.lineTo(l, bt)
+            } else {
+                part.lineTo(rt - r, t)
+                part.arcTo(RectF(rt - 2 * r, t, rt, t + 2 * r), 270f, 90f)
+                part.lineTo(rt, bt)
+            }
+            val topLen = (cx - (l + r)) + (Math.PI * r / 2).toFloat()   // franja superior + curva
+            val sideLen = bt - (t + r)
+            val len = if (mag <= STEER_TOP) topLen * mag / STEER_TOP
+                      else topLen + sideLen * (mag - STEER_TOP) / (STEER_MAX - STEER_TOP)
+            val pm = PathMeasure(part, false)
+            val seg = Path()
+            pm.getSegment(0f, len.coerceAtMost(pm.length), seg, true)
+            bar.color = barColor
+            canvas.drawPath(seg, bar)
+        }
+        // Marca del centro (volante recto)
+        canvas.drawCircle(cx, t, 3.5f * density, dot)
+    }
+
+    companion object {
+        const val STEER_TOP = 90f
+        const val STEER_MAX = 500f
+        /** Signo del dato del módulo ABS: true si los grados positivos son giro a la izquierda */
+        const val STEER_POSITIVE_LEFT = true
     }
 
     override fun setAlpha(alpha: Int) {}
