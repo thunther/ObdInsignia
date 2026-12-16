@@ -51,7 +51,7 @@ object Stats {
         prefs().edit().putBoolean(KEY_CONSENT, on).apply()
     }
 
-    private fun installId(): String {
+    fun installId(): String {
         prefs().getString(KEY_INSTALL, null)?.let { return it }
         val id = UUID.randomUUID().toString().substring(0, 8)
         prefs().edit().putString(KEY_INSTALL, id).apply()

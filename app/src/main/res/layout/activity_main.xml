@@ -144,6 +144,20 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- Consejo de las primeras ejecuciones: llevar datos a la Principal -->
+    <TextView
+        android:id="@+id/pinHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="#1565C0"
+        android:gravity="center"
+        android:padding="8dp"
+        android:text="💡 Mantén pulsado cualquier dato para llevarlo a la pantalla Principal"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"

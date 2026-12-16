@@ -38,14 +38,17 @@ class CanBusService : Service() {
 
     private val commands = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_START_LOG) startLog()
+            when (intent.action) {
+                ACTION_START_LOG -> startLog()
+                ACTION_MARK -> addMark(intent.getStringExtra(EXTRA_MARK).orEmpty())
+            }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         CrashReports.install(this, "canbus")
-        ContextCompat.registerReceiver(this, commands, IntentFilter(ACTION_START_LOG), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, commands, IntentFilter(ACTION_START_LOG).apply { addAction(ACTION_MARK) }, ContextCompat.RECEIVER_NOT_EXPORTED)
         try {
             val c = TopWayCar(this) { d ->
                 handler.post {
@@ -149,6 +152,15 @@ class CanBusService : Service() {
 
     // ---------------------------------------------------------------- Registro de mensajes
 
+    /** Marca escrita por el usuario (p. ej. «4 intermitentes ON») para encontrarla luego en el registro. */
+    private fun addMark(text: String) {
+        if (text.isBlank()) return
+        synchronized(canLast) {
+            canChanges.addLast("${time.format(Date())}  ========== $text ==========")
+            while (canChanges.size > MAX_CHANGES) canChanges.removeFirst()
+        }
+    }
+
     private fun startLog() {
         if (!logRequested) {
             logRequested = true
@@ -179,7 +191,7 @@ class CanBusService : Service() {
                     time.format(Date()) + "  " + idText(id) + "  " +
                         (old?.let { hex(it) + "  →  " } ?: "") + hex(data)
                 )
-                while (canChanges.size > 400) canChanges.removeFirst()
+                while (canChanges.size > MAX_CHANGES) canChanges.removeFirst()
             }
         }
     }
@@ -227,6 +239,9 @@ class CanBusService : Service() {
         const val ACTION_CAR_DATA = "es.nando.obdinsignia.CAR_DATA"
         const val ACTION_CAN_STATUS = "es.nando.obdinsignia.CAN_STATUS"
         const val ACTION_START_LOG = "es.nando.obdinsignia.CAN_START_LOG"
+        const val ACTION_MARK = "es.nando.obdinsignia.CAN_MARK"
+        const val EXTRA_MARK = "mark"
+        private const val MAX_CHANGES = 1000
         const val EXTRA_STATUS = "status"
         const val EXTRA_HISTORY = "history"
     }

@@ -20,7 +20,7 @@
 <body>
 
 <h1>Política de privacidad de nando_OBD2</h1>
-<p class="fecha">Última actualización: 16 de diciembre de 2026</p>
+<p class="fecha">Última actualización: 16 de diciembre de 2026 (registro CAN)</p>
 
 <p>nando_OBD2 es una aplicación para Android que lee datos del motor, del filtro de partículas (FAP), de la batería
 y de los frenos de un coche mediante un adaptador OBD2 Bluetooth y, si existe, el módulo CANbus de la pantalla del coche.
@@ -52,7 +52,7 @@ una herramienta de analítica que no usa cookies ni identificadores publicitario
 <table>
   <tr><th>Qué se envía</th><th>Para qué</th></tr>
   <tr><td>Eventos de uso: aplicación iniciada, conexión con el adaptador OBD2 (con el protocolo detectado), conexión con el módulo CANbus,
-      avisos mostrados (termostato, posible pinchazo o sensor de rueda, indicando solo la rueda o la temperatura)</td>
+      avisos mostrados (termostato, posible pinchazo o sensor de rueda, indicando solo la rueda o la temperatura) y, como mucho una vez al día, los datos medios del filtro de partículas que guarda la centralita (km medios entre regeneraciones, duración media y km aproximados del filtro)</td>
       <td>Saber qué funciones se usan y qué fallos aparecen, para mejorar la aplicación</td></tr>
   <tr><td>Un identificador aleatorio de instalación de 8 caracteres, creado por la propia aplicación</td>
       <td>Contar instalaciones sin saber quién es el usuario. No está ligado a la persona, a la cuenta de Google ni al hardware del teléfono</td></tr>
@@ -62,6 +62,13 @@ una herramienta de analítica que no usa cookies ni identificadores publicitario
 </table>
 <p>Aptabase usa la dirección IP solo de forma momentánea para deducir el país y no la guarda.
 Las estadísticas se pueden desactivar en cualquier momento desde los ajustes de la aplicación; desde ese momento no se envía nada más.</p>
+
+<h3>Registro CAN enviado a mano</h3>
+<p>En la función avanzada «Registro CAN de la pantalla», el botón «Enviar al desarrollador» manda ese registro
+(los mensajes técnicos que la caja CANbus de la pantalla pasa a la aplicación, la nota escrita por el usuario,
+el identificador aleatorio de instalación, la versión de la aplicación y el modelo de la pantalla) a un servidor del desarrollador
+alojado en carballino.tv. Solo se envía cuando el usuario pulsa ese botón, y se usa únicamente para añadir compatibilidad
+con más coches y pantallas. La dirección IP no se guarda.</p>
 
 <h2>4. Permisos que usa la aplicación</h2>
 <table>

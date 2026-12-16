@@ -13,3 +13,4 @@ keystore.properties
 /app/release/
 /app/play/
 /app/github/
+/servidor/obd/config.php

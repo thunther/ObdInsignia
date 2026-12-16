@@ -1,0 +1,5 @@
+# Nadie puede abrir config.php ni listar la carpeta
+Options -Indexes
+<Files "config*.php">
+    Require all denied
+</Files>

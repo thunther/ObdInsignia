@@ -1,0 +1,10 @@
+Receptor de registros CAN de nando_OBD2 para www.carballino.tv
+
+1. Copia config.ejemplo.php como config.php y cambia VIEW_PASSWORD.
+2. Sube la carpeta "obd" entera (con config.php, .htaccess y registros/) a public_html
+   de carballino.tv, de forma que quede: https://www.carballino.tv/obd/subir.php
+3. Abre https://www.carballino.tv/obd/subir.php en el navegador: debe decir "nando_OBD2: solo POST".
+4. Los registros se ven en https://www.carballino.tv/obd/ver.php con tu contraseña.
+5. Comprueba que https://www.carballino.tv/obd/config.php y /obd/registros/ dan error 403.
+
+config.php no se sube a GitHub (.gitignore).

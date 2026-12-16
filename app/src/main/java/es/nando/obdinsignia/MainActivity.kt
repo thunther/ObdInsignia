@@ -109,6 +109,10 @@ class MainActivity : AppCompatActivity() {
     private val regen = RegenMonitor()
     @Volatile private var lastRegenEvent: Pair<RegenMonitor.Event, Long>? = null
     private lateinit var regenBanner: TextView
+    private lateinit var pinHint: TextView
+    /** El consejo de la pulsación larga solo se enseña en las primeras ejecuciones */
+    private var pinHintEnabled = false
+    private val hidePinHint = Runnable { pinHint.visibility = View.GONE }
     private var notificationId = 100
 
     // Elegir un archivo CSV de PIDs
@@ -313,6 +317,15 @@ class MainActivity : AppCompatActivity() {
         resetOilLamps()
         oilPressureSource = LampSource.load(prefs, "oil_pressure")
         regenBanner = findViewById(R.id.regenBanner)
+        pinHint = findViewById(R.id.pinHint)
+        pinHint.setOnClickListener { pinHint.removeCallbacks(hidePinHint); pinHint.visibility = View.GONE }
+        if (savedInstanceState == null) {
+            val runs = prefs.getInt(KEY_PIN_HINT_RUNS, 0)
+            if (runs < PIN_HINT_RUNS) {
+                prefs.edit().putInt(KEY_PIN_HINT_RUNS, runs + 1).apply()
+                pinHintEnabled = true
+            }
+        }
         carBanner = findViewById(R.id.carBanner)
         connectButton = findViewById(R.id.btnConnect)
 
@@ -331,7 +344,7 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_CANDIDATES, 5, "Candidatos (avanzado)")
                 if (Stats.available) menu.add(0, MENU_STATS, 8,
                     "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
-                if (canbusRunning) menu.add(0, MENU_CAN_LOG, 10, "Registro CAN de la pantalla")
+                menu.add(0, MENU_CAN_LOG, 10, if (canbusRunning) "Registro CAN de la pantalla" else "Registro CAN (modo prueba)")
                 menu.add(0, MENU_BG_WATCH, 9,
                     "Vigilar en segundo plano: " + if (backgroundWatchEnabled()) "ACTIVADO" else "desactivado")
                 if (unsupported.isNotEmpty()) {
@@ -393,6 +406,7 @@ class MainActivity : AppCompatActivity() {
         }
         customPids = CustomPidStore.load(this)
         currentScreen = prefs.getString("screen", SCREEN_MAIN)?.takeIf { it in SCREENS } ?: SCREEN_MAIN
+        showPinHint(currentScreen)
         placements = loadPlacements()
         pinned = loadPinned().map { blockKey(it) }.distinct()   // las ruedas sueltas pasan a ser el bloque
         rpmMax = RpmScale.max(this, null)
@@ -537,6 +551,18 @@ class MainActivity : AppCompatActivity() {
         currentScreen = id
         if (id != SCREEN_CAND) prefs.edit().putString("screen", id).apply()
         buildGrid()
+        showPinHint(id)
+    }
+
+    /** En las vistas que no son la Principal, 30 s de aviso: pulsación larga para llevar el dato a la Principal. */
+    private fun showPinHint(screen: String) {
+        pinHint.removeCallbacks(hidePinHint)
+        if (!pinHintEnabled || screen == SCREEN_MAIN) {
+            pinHint.visibility = View.GONE
+            return
+        }
+        pinHint.visibility = View.VISIBLE
+        pinHint.postDelayed(hidePinHint, 30_000)
     }
 
     private fun addFullWidthText(t: String) {
@@ -860,8 +886,9 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Estadísticas anónimas")
             .setMessage(
                 "¿Nos ayudas a saber cuánta gente usa nando_OBD2?\n\n" +
-                    "Solo se envía un número aleatorio de instalación, la versión de la app y la de Android. " +
-                    "Nada de datos del coche, ubicación ni nada personal.\n\n" +
+                    "Solo se envía un número aleatorio de instalación, la versión de la app y la de Android, " +
+                    "qué avisos salen y una vez al día los datos medios del filtro de partículas. " +
+                    "Nada de ubicación ni nada personal.\n\n" +
                     "Puedes cambiarlo cuando quieras en Más ⋮."
             )
             .setPositiveButton("Sí, enviar") { _, _ ->
@@ -876,11 +903,12 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Registro CAN de la pantalla
 
     private fun showCanLog() {
-        if (!canbusRunning) {
-            toast("Activa antes «Datos de la pantalla (CANbus)» en Más ⋮")
-            return
-        }
-        sendBroadcast(Intent(CanBusService.ACTION_START_LOG).setPackage(packageName))
+        // Sin caja CANbus (p. ej. en un móvil) se abre en modo prueba: las marcas se guardan aquí
+        // y «Enviar al desarrollador» manda un registro de prueba para comprobar el servidor.
+        val testMode = !canbusRunning
+        val testLog = StringBuilder()
+        val time = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        if (!testMode) sendBroadcast(Intent(CanBusService.ACTION_START_LOG).setPackage(packageName))
         val text = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
@@ -888,11 +916,47 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         val scroll = ScrollView(this).apply { addView(text) }
+
+        // Marcas: escribe qué vas a activar en el coche y pulsa ON / OFF al encenderlo y apagarlo
+        val function = EditText(this).apply {
+            hint = "Función que activas (ej. 4 intermitentes)"
+            setSingleLine()
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        fun mark(state: String) {
+            val name = function.text.toString().trim().ifEmpty { "Marca" }
+            if (testMode) testLog.append(time.format(java.util.Date())).append("  ========== $name $state ==========\n")
+            sendBroadcast(
+                Intent(CanBusService.ACTION_MARK).setPackage(packageName)
+                    .putExtra(CanBusService.EXTRA_MARK, "$name $state")
+            )
+            toast("Marcado: $name $state")
+        }
+        val markRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(4), dp(16), 0)
+            addView(function)
+            addView(Button(this@MainActivity).apply {
+                text = "ON"
+                setOnClickListener { mark("ON") }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "OFF"
+                setOnClickListener { mark("OFF") }
+            })
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(markRow)
+            addView(scroll)
+        }
         var refresh: Job? = null
         val dialog = AlertDialog.Builder(this)
             .setTitle("Registro CAN de la pantalla")
-            .setView(scroll)
+            .setView(content)
             .setPositiveButton("Compartir", null)
+            .setNeutralButton("Enviar al desarrollador", null)
             .setNegativeButton("Cerrar", null)
             .setOnDismissListener { refresh?.cancel() }
             .create()
@@ -909,14 +973,59 @@ class MainActivity : AppCompatActivity() {
                     toast("No hay ninguna app para compartir")
                 }
             }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { button ->
+                button.isEnabled = false
+                val log = if (testMode)
+                    "REGISTRO DE PRUEBA (sin caja CANbus)\nDispositivo: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n\n" +
+                        testLog.ifEmpty { "(sin marcas)" }
+                else canStatus + "\n\nHistorial completo:\n" + canHistory
+                val note = function.text.toString().trim()
+                lifecycleScope.launch {
+                    val result = withContext(Dispatchers.IO) { uploadCanLog(log, note) }
+                    button.isEnabled = true
+                    toast(result)
+                }
+            }
             refresh = lifecycleScope.launch {
                 while (isActive) {
-                    text.text = canStatus
+                    text.text = if (testMode)
+                        "MODO PRUEBA: este dispositivo no tiene caja CANbus.\n\n" +
+                            "Escribe una función, pulsa ON / OFF y luego «Enviar al desarrollador» " +
+                            "para comprobar que el envío llega al servidor.\n\n" + testLog
+                    else canStatus
                     delay(800)
                 }
             }
         }
         dialog.show()
+    }
+
+    /** Sube el registro CAN al servidor del desarrollador (carballino.tv). Devuelve el texto para el usuario. */
+    private fun uploadCanLog(log: String, note: String): String = try {
+        val conn = java.net.URL(LOG_UPLOAD_URL).openConnection() as java.net.HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 30_000
+        conn.instanceFollowRedirects = false
+        conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+        conn.setRequestProperty("X-Key", LOG_UPLOAD_KEY)
+        conn.setRequestProperty("X-Install", Stats.installId())
+        conn.setRequestProperty("X-Version", BuildConfig.VERSION_NAME)
+        conn.setRequestProperty("X-Model", "${Build.MANUFACTURER} ${Build.MODEL}".take(60))
+        conn.setRequestProperty("X-Note", note.take(80))
+        val bytes = log.takeLast(900_000).toByteArray(Charsets.UTF_8)
+        conn.setFixedLengthStreamingMode(bytes.size)
+        conn.outputStream.use { it.write(bytes) }
+        val code = conn.responseCode
+        conn.disconnect()
+        when (code) {
+            200 -> "Registro enviado. ¡Gracias!"
+            429 -> "Has enviado muchos registros seguidos; prueba dentro de un rato"
+            else -> "No se pudo enviar (error $code)"
+        }
+    } catch (e: Exception) {
+        "No se pudo enviar: sin conexión a Internet"
     }
 
     // ---------------------------------------------------------------- Candidatos
@@ -1178,6 +1287,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         val tile = Tile(label, unit, values[key] ?: "--", custom != null)
         tile.valueView.setTextColor(colors[key] ?: Color.WHITE)
+        if (key == "car_temp") tile.largeWithUnitBeside()
         tile.root.setOnLongClickListener {
             if (onLongPress != null) onLongPress() else showTileMenu(key, label, defaultHome(key, custom), custom)
             true
@@ -1217,7 +1327,7 @@ class MainActivity : AppCompatActivity() {
                 setColor(0xFF1B2A3A.toInt())
                 cornerRadius = dp(14).toFloat()
             }
-            addView(makeText("Velocidad de las ruedas · km/h", 16f, 0xFFFF9800.toInt()))
+            addView(makeText("Velocidad de las ruedas · km/h", TITLE_SIZE, 0xFFFF9800.toInt()))
         }
         fun row(left: String, right: String, label: String) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1279,10 +1389,34 @@ class MainActivity : AppCompatActivity() {
                 setColor(if (isCustom) 0xFF1B2A3A.toInt() else 0xFF1E1E1E.toInt())
                 cornerRadius = dp(14).toFloat()
             }
-            addView(makeText(label, 16f, 0xFFFF9800.toInt()))
+            addView(makeText(label, TITLE_SIZE, 0xFFFF9800.toInt()))
             addView(valueView)
             addView(makeText(unit, 14f, 0xFFAAAAAA.toInt()))
             addView(hintView)
+        }
+        private val unitView get() = root.getChildAt(2) as TextView
+
+        var bigText = false
+            private set
+
+        /** Letra más grande y la unidad a la derecha del valor (temperatura exterior). */
+        fun largeWithUnitBeside() {
+            bigText = true
+            val unit = unitView
+            unit.textSize = 22f
+            unit.setTextColor(0xFFDDDDDD.toInt())
+            hintView.textSize = 36f
+            root.removeView(valueView)
+            root.removeView(unit)
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                addView(valueView)
+                addView(unit, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { leftMargin = dp(6) })
+            }
+            root.addView(row, 1)
         }
     }
 
@@ -1302,7 +1436,7 @@ class MainActivity : AppCompatActivity() {
     private fun setHintView(tile: Tile, hint: String?) {
         tile.hintView.text = hint ?: ""
         // Un emoji solo se ve grande; los consejos de texto, en pequeño
-        tile.hintView.textSize = if (hint != null && hint.length <= 4) 30f else 12f
+        tile.hintView.textSize = if (hint != null && hint.length <= 4) (if (tile.bigText) 36f else 30f) else 12f
         tile.hintView.visibility = if (hint == null) View.GONE else View.VISIBLE
     }
 
@@ -1511,6 +1645,28 @@ class MainActivity : AppCompatActivity() {
      * una ventana de 60 s en la que se leen las ruedas, el volante y el freno para comprobarlo.
      * Durante la calibración se lee siempre.
      */
+    /**
+     * Estadísticas del FAP: una vez al día por instalación se envían los km medios entre regeneraciones,
+     * la duración media y los km desde el cambio del filtro. Si esos datos no están en pantalla, se leen aparte.
+     */
+    private fun fapStatsTick(conn: ObdConnection, readings: Map<String, Double>) {
+        if (Stats.consent() != true) return
+        val today = (System.currentTimeMillis() / 86_400_000L).toInt()
+        if (prefs.getInt(KEY_FAP_STATS_DAY, -1) == today) return
+        fun read(cmd: String, formula: String): Double? = readings[cmd] ?: try {
+            conn.query("7E0", cmd)?.let { Formula(formula).eval(it) }
+        } catch (e: Exception) {
+            null
+        }
+        val km = read("223278", "A*65536+B*256+C") ?: return
+        if (km <= 0 || km > 5000) return   // dato raro o la ECU aún no tiene media
+        val props = mutableMapOf<String, Any>("km_medios" to Math.round(km).toInt())
+        read("22327A", "A*256+B")?.takeIf { it in 1.0..7200.0 }?.let { props["duracion_media_s"] = it.toInt() }
+        read("223276", "A*65536+B*256+C")?.takeIf { it in 0.0..1_000_000.0 }?.let { props["km_fap"] = (Math.round(it / 1000.0) * 1000).toInt() }
+        Stats.track("fap_media_regeneracion", props)
+        prefs.edit().putInt(KEY_FAP_STATS_DAY, today).apply()
+    }
+
     private fun tireTick(conn: ObdConnection, readings: Map<String, Double>) {
         if (!tire.enabled && !tire.calibrating) return
         val needed = TIRE_FORMULAS.keys
@@ -1569,7 +1725,7 @@ class MainActivity : AppCompatActivity() {
             GridLayout.spec(GridLayout.UNDEFINED),
             GridLayout.spec(GridLayout.UNDEFINED, grid.columnCount, 1f)
         ).apply { width = 0 }
-        grid.addView(makeText("Control de pinchazos", 16f, 0xFFFF9800.toInt()).apply {
+        grid.addView(makeText("Control de pinchazos", TITLE_SIZE, 0xFFFF9800.toInt()).apply {
             setPadding(dp(12), dp(14), dp(12), 0)
         }, GridLayout.LayoutParams(lp))
         grid.addView(status, lp)
@@ -2087,6 +2243,7 @@ class MainActivity : AppCompatActivity() {
             trackUnsupported(noData, readings)
             checkWheelSensors(readings)
             tireTick(conn, readings)
+            fapStatsTick(conn, readings)
 
             // Candidatos: solo mientras su sección está abierta
             if (currentScreen == SCREEN_CAND) {
@@ -3314,6 +3471,14 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_BG_WATCH = "background_watch"
         private const val MENU_STATS = 13
 
+        private const val KEY_FAP_STATS_DAY = "fap_stats_day"
+        private const val KEY_PIN_HINT_RUNS = "pin_hint_runs"
+        private const val PIN_HINT_RUNS = 4
+        /** Tamaño de los títulos de todas las casillas */
+        private const val TITLE_SIZE = 20f
+        /** Receptor de registros CAN (servidor/obd en el repositorio) */
+        private const val LOG_UPLOAD_URL = "https://www.carballino.tv/obd/subir.php"
+        private const val LOG_UPLOAD_KEY = "ca4daf463de133562d583556e4a0d795"
         private const val SCREEN_MAIN = "main"
         private const val SCREEN_FAP = "fap"
         private const val SCREEN_BAT = "bat"
