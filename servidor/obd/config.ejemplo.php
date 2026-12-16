@@ -13,3 +13,8 @@ const REG_DIR = __DIR__ . '/registros';
 const MAX_BYTES = 1048576;   // 1 MB por registro
 const MAX_PER_HOUR = 10;     // envíos por hora desde la misma conexión
 const MAX_FILES = 500;       // se borran los más antiguos al pasar de aquí
+
+// Aviso de registro nuevo (deja '' para no usarlo)
+const NOTIFY_EMAIL = '';              // tu correo: te llega un email por cada registro
+const NOTIFY_FROM = 'obd@carballino.tv'; // remitente (mejor una dirección del propio dominio)
+const NTFY_TOPIC = '';                // aviso al móvil con la app ntfy (nombre de tema largo y difícil de adivinar)

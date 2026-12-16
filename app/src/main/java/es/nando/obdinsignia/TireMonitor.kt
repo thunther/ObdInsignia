@@ -79,7 +79,9 @@ class TireMonitor(ctx: Context) {
         val avg = w.average()
         val stable = lastAvg?.let { abs(avg - it) < 3.0 } ?: false
         lastAvg = avg
-        val valid = w.all { it > 0 } && avg in 40.0..120.0 && stable &&
+        // Calibración: hasta 140 km/h (autovía) para que termine antes; vigilancia: hasta 120
+        val maxSpeed = if (calibrating) CAL_MAX_SPEED else 120.0
+        val valid = w.all { it > 0 } && avg in 40.0..maxSpeed && stable &&
             steering != null && abs(steering) < 5.0 && brake != true
         if (!valid) return null
 
@@ -91,7 +93,7 @@ class TireMonitor(ctx: Context) {
         if (calibrating) {
             for (i in 0 until 4) calSum[i] += ratios[i]
             calCount++
-            status = "Calibrando… $calibrationPercent % (se completa sola al circular en recta entre 40 y 120 km/h, aunque tarde varios viajes)"
+            status = "Calibrando… $calibrationPercent % (se completa sola al circular en recta entre 40 y 140 km/h, aunque tarde varios viajes)"
             if (calCount >= CAL_SAMPLES) {
                 val b = DoubleArray(4) { calSum[it] / calCount }
                 save(b)
@@ -157,7 +159,8 @@ class TireMonitor(ctx: Context) {
     companion object {
         val NAMES = listOf("delantera izquierda", "delantera derecha", "trasera izquierda", "trasera derecha")
         private val NAMES_SHORT = listOf("DI", "DD", "TI", "TD")
-        private const val CAL_SAMPLES = 400
+        private const val CAL_SAMPLES = 200
+        private const val CAL_MAX_SPEED = 140.0
         private const val MIN_SAMPLES = 90
         private const val MAX_SAMPLES = 600
         private const val ALERT_PERCENT = 1.5
@@ -175,7 +178,7 @@ class TireMonitor(ctx: Context) {
             "Cómo funciona\n" +
                 "Una rueda con poco aire tiene menos diámetro y gira algo más rápido que las demás. " +
                 "La app compara la velocidad de cada rueda (del módulo ABS) con las otras tres, solo en recta, " +
-                "sin frenar y a velocidad estable entre 40 y 120 km/h.\n\n" +
+                "sin frenar y a velocidad estable entre 40 y 120 km/h (la calibración, hasta 140 km/h).\n\n" +
                 "Limitaciones\n" +
                 "• Detecta pinchazos y pérdidas claras de presión (aprox. 20–30 % o más), no una presión un poco baja.\n" +
                 "• No detecta si pierden aire las cuatro ruedas a la vez (por ejemplo, con el paso del tiempo).\n" +

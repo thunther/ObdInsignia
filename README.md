@@ -5,6 +5,22 @@ App Android (Kotlin) para ver en tiempo real los datos del Opel Insignia 2.0 CDT
 - Descarga: [última versión en Releases](https://github.com/thunther/ObdInsignia/releases/latest). La app se actualiza sola desde ahí.
 - [Política de privacidad](https://thunther.github.io/ObdInsignia/privacidad.html)
 
+## Coches compatibles
+Se ha desarrollado y probado en un **Opel Insignia A 2.0 CDTI (2010)**, pero sirve para muchos más:
+
+- **Cualquier coche con OBD2** (gasolina desde 2001 y diésel desde 2004 en Europa): RPM, temperaturas, turbo, batería, códigos de avería del motor y estado para la ITV.
+- **Coches del grupo GM de la misma época (2008–2017 aprox.)**, que usan el mismo sistema de diagnóstico (GMLAN):
+  - **Opel / Vauxhall**: Insignia A, Astra J, Zafira C (Tourer), Meriva B, Mokka, Cascada, Ampera…
+  - **Chevrolet**: Cruze, Orlando, Malibu, Trax, Captiva…
+  - **Buick**: Regal (gemelo del Insignia), LaCrosse, Verano, Encore…
+  - **Saab 9-5 (2010–2012)**, **Holden** (Australia) y **Cadillac** de la misma plataforma.
+
+  En estos funcionan también los códigos de avería del resto de módulos (ABS, airbag, carrocería, cuadro, climatizador…) y los datos GM del motor.
+- **Datos del filtro de partículas (FAP), aceite y regeneraciones**: comprobados en el motor **2.0 CDTI (A20DTH y familia)**. En otros motores diésel de GM muchos coinciden, pero alguno puede no responder (sale «N/D» y se oculta).
+- **Pantalla con caja CANbus**: probada con pantallas **TopWay** y caja para Opel/GM. Con otras pantallas o cajas, lo que llega (temperatura exterior, luces, marcha atrás…) puede variar.
+
+¿Tienes otro modelo? Usa la app y, si algo no sale bien, envía el registro desde Más ⋮ → Registro CAN, o abre una incidencia en GitHub.
+
 ## Funciones
 
 ### Pantallas
@@ -18,7 +34,7 @@ Se cambia entre ellas con las pestañas de arriba:
 ### Relojes
 Algunas casillas llevan un marco que se va llenando como una aguja y cambia de color:
 - **RPM**: escala de 0 a 5000 (diésel). Pasa sola a 7000 si se superan las 5000 y la mantiene un mes. Los límites verde, amarillo y rojo dependen de la temperatura del motor, y el fondo se pone en rojo si te pasas en frío.
-- **Refrigerante** (40–120 °C): azul hasta 75, verde hasta 98, rojo por encima.
+- **Refrigerante** (40–120 °C): azul hasta 75, verde hasta 95, naranja de 96 a 100, rojo por encima.
 - **Temperatura de escape** (0–700 °C), **saturación del FAP** (0–100 %), **presión diferencial** (0–20 kPa) y **batería** (9–15 V), cada uno con sus umbrales.
 - **Saturación del FAP**: cuando sube, una secuencia de luces recorre el marco hacia arriba durante 5 s. Mientras regenera, las luces van en sentido contrario.
 - **Ángulo del volante**: la barra sale del centro de arriba hacia el lado del giro. Hasta 90° recorre la franja superior y el resto, hasta 500°, baja por el lateral.

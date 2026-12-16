@@ -83,6 +83,23 @@ if (@file_put_contents(REG_DIR . "/$nombre", $cabecera . $body) === false) {
     fin(500, 'No se pudo guardar el registro' . ($e ? ': ' . $e['message'] : ''));
 }
 
+// Aviso de registro nuevo: correo y/o notificación al móvil (ntfy)
+$aviso = "Nuevo registro de nando_OBD2\nNota: $nota\nPantalla: $modelo\nVersión: $ver\nInstalación: $inst\n" .
+    "Tamaño: " . round(strlen($body) / 1024) . " KB\n\nVer: https://" . ($_SERVER['HTTP_HOST'] ?? 'www.carballino.tv') .
+    dirname($_SERVER['SCRIPT_NAME']) . "/ver.php";
+if (defined('NOTIFY_EMAIL') && NOTIFY_EMAIL !== '') {
+    $from = defined('NOTIFY_FROM') ? NOTIFY_FROM : 'obd@' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
+    @mail(NOTIFY_EMAIL, "=?UTF-8?B?" . base64_encode("nando_OBD2: registro nuevo ($nota)") . "?=", $aviso,
+        "From: nando_OBD2 <$from>\r\nContent-Type: text/plain; charset=utf-8");
+}
+if (defined('NTFY_TOPIC') && NTFY_TOPIC !== '') {
+    @file_get_contents('https://ntfy.sh/' . rawurlencode(NTFY_TOPIC), false, stream_context_create(['http' => [
+        'method' => 'POST', 'timeout' => 5,
+        'header' => "Title: nando_OBD2: registro nuevo\r\nTags: car\r\nContent-Type: text/plain; charset=utf-8",
+        'content' => $aviso,
+    ]]));
+}
+
 // Mantener como mucho MAX_FILES registros
 $todos = glob(REG_DIR . '/*.txt') ?: [];
 if (count($todos) > MAX_FILES) {

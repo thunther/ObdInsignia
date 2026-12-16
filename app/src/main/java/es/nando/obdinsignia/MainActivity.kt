@@ -352,7 +352,7 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_CANDIDATES, 5, "Candidatos (avanzado)")
                 if (Stats.available) menu.add(0, MENU_STATS, 8,
                     "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
-                menu.add(0, MENU_CAN_LOG, 10, if (canbusRunning) "Registro CAN de la pantalla" else "Registro CAN (modo prueba)")
+                menu.add(0, MENU_CAN_LOG, 10, if (canbusRunning) "Registro CAN: ayúdame a mejorar la app" else "Registro CAN (modo prueba)")
                 menu.add(0, MENU_OBD_PAUSE, 9,
                     if (ObdPause.isPaused(this@MainActivity)) "Reanudar OBD (libre hasta las ${ObdPause.untilText(this@MainActivity)})"
                     else "Liberar OBD ${ObdPause.MINUTES} min (para otra app)")
@@ -379,7 +379,7 @@ class MainActivity : AppCompatActivity() {
                             showCandidates = true
                             selectScreen(SCREEN_CAND)
                         }
-                        MENU_CAN_LOG -> withPassword { showCanLog() }
+                        MENU_CAN_LOG -> showCanLog()   // sin contraseña: cualquiera puede ayudar enviando registros
                         MENU_OBD_PAUSE -> {
                             if (ObdPause.isPaused(this@MainActivity)) ObdPause.resume(this@MainActivity)
                             else {
@@ -990,12 +990,17 @@ class MainActivity : AppCompatActivity() {
 
         // Marcas: escribe qué vas a activar en el coche y pulsa ON / OFF al encenderlo y apagarlo
         val function = EditText(this).apply {
-            hint = "Función que activas (ej. 4 intermitentes)"
+            hint = "1. Nombre de la función"
             setSingleLine()
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         fun mark(state: String) {
-            val name = function.text.toString().trim().ifEmpty { "Marca" }
+            val name = function.text.toString().trim()
+            if (name.isEmpty()) {
+                toast("Escribe primero el nombre de la función (paso 1)")
+                function.requestFocus()
+                return
+            }
             if (testMode) testLog.append(time.format(java.util.Date())).append("  ========== $name $state ==========\n")
             sendBroadcast(
                 Intent(CanBusService.ACTION_MARK).setPackage(packageName)
@@ -1017,14 +1022,32 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { mark("OFF") }
             })
         }
+        // Instrucciones paso a paso para quien no sepa qué es esto
+        val steps = makeText(
+            "Así me ayudas a que la app lea más cosas de tu coche (luces, puertas, climatizador…):\n\n" +
+                "1. Escribe el nombre de la función que vas a probar (ej. «luces de cruce», «puerta conductor»).\n" +
+                "2. Pulsa ON justo cuando la ACTIVES en el coche.\n" +
+                "3. Espera unos 10 segundos y pulsa OFF justo cuando la DESACTIVES.\n" +
+                "4. Repite con otras funciones si quieres (cambia el nombre antes).\n" +
+                "5. Al terminar, pulsa «Enviar al desarrollador». Solo se envían datos técnicos de la pantalla, nada personal.",
+            14f, 0xFFDDDDDD.toInt()
+        ).apply {
+            gravity = Gravity.START
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(steps)
             addView(markRow)
+            addView(makeText("Datos que van llegando:", 13f, 0xFFAAAAAA.toInt()).apply {
+                gravity = Gravity.START
+                setPadding(dp(16), dp(10), dp(16), 0)
+            })
             addView(scroll)
         }
         var refresh: Job? = null
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Registro CAN de la pantalla")
+            .setTitle("Registro CAN: ayúdame a mejorar la app")
             .setView(content)
             .setPositiveButton("Compartir", null)
             .setNeutralButton("Enviar al desarrollador", null)
@@ -1792,7 +1815,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tireStatusText(): String = when {
-        tire.calibrating -> tire.status.ifBlank { "Calibrando… conduce en recta entre 40 y 120 km/h" }
+        tire.calibrating -> tire.status.ifBlank { "Calibrando… conduce en recta entre 40 y 140 km/h" }
         !tire.enabled -> "Control de pinchazos desactivado"
         tire.baseline == null -> "Sin calibrar: revisa la presión de las 4 ruedas y pulsa «Calibrar ruedas»"
         else -> tire.status.ifBlank {
@@ -1865,7 +1888,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(
                 "1. Comprueba y ajusta la presión de las 4 ruedas a la recomendada (en frío).\n" +
                     "2. Pulsa «Empezar» y conduce con normalidad: la app aprende sola, sin molestarte, cuando circulas " +
-                    "en recta entre 40 y 120 km/h. Necesita unos 10–15 minutos de conducción válida; si tus trayectos " +
+                    "en recta entre 40 y 140 km/h. Necesita unos 5–8 minutos de conducción válida; si tus trayectos " +
                     "son cortos o con muchas curvas, se completa en los siguientes viajes.\n\n" +
                     "Hazlo también cada vez que cambies, rotes o infles los neumáticos."
             )
@@ -1971,7 +1994,8 @@ class MainActivity : AppCompatActivity() {
             // Refrigerante: frío < 70 °C, normal 70–99 °C, caliente ≥ 100 °C
             "coolant" -> when {
                 v < 70 -> COLOR_BLUE
-                v >= 100 -> COLOR_RED
+                v > 100 -> COLOR_RED
+                v >= 96 -> COLOR_ORANGE
                 else -> Color.WHITE
             }
             // Batería: < 12 V muy baja, < 13 V baja, > 14,5 V sobrecarga
@@ -2049,7 +2073,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Mueve el marco del refrigerante: azul hasta 75 °C, verde hasta 98 °C, rojo por encima. */
+    /** Mueve el marco del refrigerante: azul hasta 75 °C, verde hasta 95, naranja 96-100, rojo por encima. */
     private fun updateCoolantGauge(t: Double?) = runOnUiThread {
         if (t == null) {
             coolantGauge.fraction = 0f

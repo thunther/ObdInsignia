@@ -221,17 +221,19 @@ object RpmZones {
     }
 }
 
-/** Reloj del refrigerante: escala de 40 a 120 °C. Azul hasta 75, verde de 76 a 98 y rojo por encima. */
+/** Reloj del refrigerante: escala de 40 a 120 °C. Azul hasta 75, verde hasta 95, naranja de 96 a 100 y rojo por encima. */
 object CoolantGauge {
     const val MIN = 40.0
     const val MAX = 120.0
     const val BLUE = 0xFF2196F3.toInt()
+    const val ORANGE = 0xFFFF9800.toInt()
 
     fun fraction(t: Double) = ((t - MIN) / (MAX - MIN)).toFloat()
 
     fun color(t: Double): Int = when {
         t <= 75 -> BLUE
-        t <= 98 -> RpmZones.GREEN
+        t < 96 -> RpmZones.GREEN
+        t <= 100 -> ORANGE        // 96-100 °C: caliente, vigilar
         else -> RpmZones.RED
     }
 }
