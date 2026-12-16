@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -32,19 +34,9 @@ class MonitorService : Service() {
                 NotificationChannel(CHANNEL, "Vigilancia en segundo plano", NotificationManager.IMPORTANCE_LOW)
             )
         }
-        val open = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("nando_OBD2")
-            .setContentText("Vigilar en segundo plano avisos y posibles fallos")
-            .setOngoing(true)
-            .setContentIntent(open)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        val notification = buildNotification(this)
+        // Siempre se pone en primer plano antes de nada (Android lo exige tras startForegroundService),
+        // también cuando la orden es pararse.
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -53,6 +45,13 @@ class MonitorService : Service() {
             }
         } catch (e: Exception) {
             // Android no deja ponerlo en primer plano (permisos/restricciones): se para sin romper la app
+            running = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_STOP) {
+            running = false
+            stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -66,25 +65,105 @@ class MonitorService : Service() {
         return START_NOT_STICKY
     }
 
+    @Suppress("DEPRECATION")
+    private fun stopForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+        else stopForeground(true)
+    }
+
     override fun onDestroy() {
+        running = false
         try { wakeLock?.release() } catch (e: Exception) { }
         wakeLock = null
         super.onDestroy()
     }
 
     companion object {
-        private const val CHANNEL = "monitor"
-        private const val ID = 4242
+        /** Notificación fija, con el botón para dejar libre el vLinker a otra app. */
+        fun buildNotification(ctx: Context): Notification {
+            val open = PendingIntent.getActivity(
+                ctx, 0,
+                Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val paused = ObdPause.isPaused(ctx)
+            val action = Intent(ctx, ObdPauseReceiver::class.java)
+                .setAction(if (paused) ObdPause.ACTION_RESUME else ObdPause.ACTION_PAUSE)
+            val button = PendingIntent.getBroadcast(
+                ctx, 1, action, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            return NotificationCompat.Builder(ctx, CHANNEL)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("nando_OBD2")
+                .setContentText(
+                    if (paused) "OBD libre hasta las ${ObdPause.untilText(ctx)} · el resto sigue vigilando"
+                    else "Vigilar en segundo plano avisos y posibles fallos"
+                )
+                .setStyle(
+                    NotificationCompat.BigTextStyle().bigText(
+                        if (paused) "OBD libre hasta las ${ObdPause.untilText(ctx)} para usarlo con otra app. " +
+                            "La pantalla (temperatura, luces, velocidad…) sigue vigilando."
+                        else "Vigilar en segundo plano avisos y posibles fallos.\n" +
+                            "Si vas a usar otra app de OBD, pulsa «Liberar OBD ${ObdPause.MINUTES} min»."
+                    )
+                )
+                .addAction(0, if (paused) "Reanudar ya" else "Liberar OBD ${ObdPause.MINUTES} min", button)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(open)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+        }
 
-        fun start(ctx: Context) {
+        /** Actualiza la notificación (p. ej. al pausar o reanudar el OBD). */
+        fun refresh(ctx: Context) {
+            if (!running) return
             try {
-                ContextCompat.startForegroundService(ctx, Intent(ctx, MonitorService::class.java))
+                (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(ID, buildNotification(ctx))
             } catch (e: Exception) {
             }
         }
 
+        private const val CHANNEL = "monitor"
+        private const val ID = 4242
+
+        private const val ACTION_STOP = "es.nando.obdinsignia.MONITOR_STOP"
+        /** Espera antes de arrancar: al cambiar a pantalla dividida y volver, la app se para y vuelve en un instante. */
+        private const val START_DELAY_MS = 1500L
+
+        @Volatile private var running = false
+        private val handler = Handler(Looper.getMainLooper())
+        private var pendingStart: Runnable? = null
+
+        fun start(ctx: Context) {
+            val app = ctx.applicationContext
+            pendingStart?.let { handler.removeCallbacks(it) }
+            pendingStart = Runnable {
+                pendingStart = null
+                try {
+                    ContextCompat.startForegroundService(app, Intent(app, MonitorService::class.java))
+                    running = true
+                } catch (e: Exception) {
+                }
+            }.also { handler.postDelayed(it, START_DELAY_MS) }
+        }
+
         fun stop(ctx: Context) {
-            try { ctx.stopService(Intent(ctx, MonitorService::class.java)) } catch (e: Exception) { }
+            // Si aún no había arrancado, basta con cancelarlo
+            pendingStart?.let { handler.removeCallbacks(it) }
+            pendingStart = null
+            if (!running) return
+            // No se usa stopService: si el servicio aún no ha llamado a startForeground, Android cierra la app.
+            // Se le manda la orden de parar y él mismo se pone en primer plano y se detiene.
+            try {
+                ContextCompat.startForegroundService(
+                    ctx.applicationContext,
+                    Intent(ctx.applicationContext, MonitorService::class.java).setAction(ACTION_STOP)
+                )
+            } catch (e: Exception) {
+                try { ctx.stopService(Intent(ctx, MonitorService::class.java)) } catch (e2: Exception) { }
+            }
+            running = false
         }
     }
 }

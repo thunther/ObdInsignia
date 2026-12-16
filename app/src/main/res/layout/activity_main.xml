@@ -101,6 +101,23 @@
             android:textStyle="bold"
             android:visibility="gone" />
 
+        <!-- Marcha atrás (caja CANbus): solo se ve mientras está metida -->
+        <TextView
+            android:id="@+id/lampReverse"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="#E53935"
+            android:paddingStart="10dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="3dp"
+            android:text="R · MARCHA ATRÁS"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <View
             android:layout_width="0dp"
             android:layout_height="1dp"

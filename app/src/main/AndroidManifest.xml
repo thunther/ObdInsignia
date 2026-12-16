@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Abrir la vigilancia al encender la pantalla del coche -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Avisos flotantes por encima de otras apps cuando nando_OBD2 está minimizada -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -44,7 +46,22 @@
             </intent-filter>
         </activity>
 
-        <!-- Caja CANbus de la pantalla, en un proceso aparte: si falla, no cierra la app -->
+        <!-- Al encender la pantalla: abre la app minimizada si la vigilancia en segundo plano está activada -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Botones de la notificación de vigilancia (liberar / reanudar el OBD) -->
+        <receiver
+            android:name=".ObdPauseReceiver"
+            android:exported="false" />
+
         <service
             android:name=".MonitorService"
             android:exported="false"

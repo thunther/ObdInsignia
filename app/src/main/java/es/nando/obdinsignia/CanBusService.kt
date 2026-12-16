@@ -123,6 +123,21 @@ class CanBusService : Service() {
             TwCanBus.MSG_GM -> when (arg1) {
                 // Luces de cruce/posición: byte 0, bit 7
                 0x04 -> if (b.isNotEmpty()) canData = canData.copy(connected = true, headlight = (b[0] and 0x80) != 0)
+                // Sensores de aparcamiento: solo llegan con la marcha atrás metida
+                0x22, 0x23 -> {
+                    lastReverseAt = System.currentTimeMillis()
+                    if (canData.reverse != true) canData = canData.copy(connected = true, reverse = true)
+                }
+                // RPM (bytes 0-1) y velocidad en km/h (byte 4)
+                0x32 -> if (b.size > 4) {
+                    val rpm = b[0] * 256 + b[1]
+                    canData = canData.copy(
+                        connected = true,
+                        rpm = if (rpm in 0..8000) rpm else canData.rpm,
+                        speed = if (b[4] in 0..250) b[4] else canData.speed
+                    )
+                    checkReverseEnded()
+                }
                 0x31 -> if (b.size > 2) {
                     // Intermitentes: byte 3, bit 7 izquierdo y bit 6 derecho
                     if (b.size > 3) canData = canData.copy(
@@ -133,11 +148,25 @@ class CanBusService : Service() {
                     val t = signed(b[2])
                     if (t in -39..79) canData = canData.copy(connected = true, ambientTemp = t.toFloat())
                     if (b[1] > 50) canData = canData.copy(volt = b[1] / 10f)
+                    // Cuentakilómetros: bytes 5-7
+                    if (b.size > 7) {
+                        val km = b[5] * 65536 + b[6] * 256 + b[7]
+                        if (km in 1..2_000_000) canData = canData.copy(totalKm = km.toFloat())
+                    }
+                    checkReverseEnded()
                 }
             }
             else -> return
         }
         publish()
+    }
+
+    /** Marcha atrás quitada: dejan de llegar los mensajes de los sensores de aparcamiento. */
+    private var lastReverseAt = 0L
+    private fun checkReverseEnded() {
+        if (canData.reverse == true && System.currentTimeMillis() - lastReverseAt > 1500) {
+            canData = canData.copy(reverse = false)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = Binder()

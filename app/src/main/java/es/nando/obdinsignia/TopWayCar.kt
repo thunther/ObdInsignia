@@ -49,7 +49,8 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
         val instantConsumptionUnit: String = "",
         val avgConsumption: Float? = null,
         val avgConsumptionUnit: String = "",
-        val volt: Float? = null
+        val volt: Float? = null,
+        val rpm: Int? = null
     ) {
         /** Para enviar los datos del proceso ":canbus" a la app principal. */
         fun toBundle(): Bundle = Bundle().apply {
@@ -67,6 +68,7 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
             putFloat("cons", instantConsumption ?: Float.NaN); putString("consU", instantConsumptionUnit)
             putFloat("avg", avgConsumption ?: Float.NaN); putString("avgU", avgConsumptionUnit)
             putFloat("volt", volt ?: Float.NaN)
+            putInt("rpm", rpm ?: Int.MIN_VALUE)
         }
 
         companion object {
@@ -88,7 +90,8 @@ class TopWayCar(private val ctx: Context, private val onChange: (CarData) -> Uni
                 totalKm = b.num("km"),
                 instantConsumption = b.num("cons"), instantConsumptionUnit = b.getString("consU").orEmpty(),
                 avgConsumption = b.num("avg"), avgConsumptionUnit = b.getString("avgU").orEmpty(),
-                volt = b.num("volt")
+                volt = b.num("volt"),
+                rpm = b.getInt("rpm", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
             )
         }
     }

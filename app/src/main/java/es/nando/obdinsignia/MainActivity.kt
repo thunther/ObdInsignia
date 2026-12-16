@@ -110,6 +110,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var lastRegenEvent: Pair<RegenMonitor.Event, Long>? = null
     private lateinit var regenBanner: TextView
     private lateinit var pinHint: TextView
+    /** La abrió el sistema al encender la pantalla (vigilancia automática) */
+    private var startedAtBoot = false
     /** El consejo de la pulsación larga solo se enseña en las primeras ejecuciones */
     private var pinHintEnabled = false
     private val hidePinHint = Runnable { pinHint.visibility = View.GONE }
@@ -319,7 +321,8 @@ class MainActivity : AppCompatActivity() {
         regenBanner = findViewById(R.id.regenBanner)
         pinHint = findViewById(R.id.pinHint)
         pinHint.setOnClickListener { pinHint.removeCallbacks(hidePinHint); pinHint.visibility = View.GONE }
-        if (savedInstanceState == null) {
+        startedAtBoot = intent?.getBooleanExtra(EXTRA_BOOT, false) == true
+        if (savedInstanceState == null && !startedAtBoot) {
             val runs = prefs.getInt(KEY_PIN_HINT_RUNS, 0)
             if (runs < PIN_HINT_RUNS) {
                 prefs.edit().putInt(KEY_PIN_HINT_RUNS, runs + 1).apply()
@@ -330,7 +333,12 @@ class MainActivity : AppCompatActivity() {
         connectButton = findViewById(R.id.btnConnect)
 
         connectButton.setOnClickListener {
-            if (pollJob?.isActive == true) disconnect() else requestConnect()
+            retryObd = false
+            if (pollJob?.isActive == true) disconnect()
+            else {
+                if (ObdPause.isPaused(this)) ObdPause.resume(this)   // conectar a mano anula la pausa
+                requestConnect()
+            }
         }
         val moreButton = findViewById<Button>(R.id.btnMore)
         moreButton.setOnClickListener {
@@ -339,12 +347,16 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_ADD_PID, 1, "Añadir PID")
                 menu.add(0, MENU_SCANNER, 2, "Escáner de PIDs")
                 menu.add(0, MENU_VEHICLE, 3, "Ajustes del vehículo")
+                menu.add(0, MENU_VIN, 3, "Datos del vehículo (VIN)")
                 menu.add(0, MENU_MODULES, 4, "Módulos: ABS, airbag… (beta)")
                 menu.add(0, MENU_IMPORT, 5, "Importar / exportar PIDs")
                 menu.add(0, MENU_CANDIDATES, 5, "Candidatos (avanzado)")
                 if (Stats.available) menu.add(0, MENU_STATS, 8,
                     "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
                 menu.add(0, MENU_CAN_LOG, 10, if (canbusRunning) "Registro CAN de la pantalla" else "Registro CAN (modo prueba)")
+                menu.add(0, MENU_OBD_PAUSE, 9,
+                    if (ObdPause.isPaused(this@MainActivity)) "Reanudar OBD (libre hasta las ${ObdPause.untilText(this@MainActivity)})"
+                    else "Liberar OBD ${ObdPause.MINUTES} min (para otra app)")
                 menu.add(0, MENU_BG_WATCH, 9,
                     "Vigilar en segundo plano: " + if (backgroundWatchEnabled()) "ACTIVADO" else "desactivado")
                 if (unsupported.isNotEmpty()) {
@@ -356,6 +368,7 @@ class MainActivity : AppCompatActivity() {
                         MENU_ADD_PID -> showAddPidDialog()
                         MENU_SCANNER -> withPassword { showScanner() }
                         MENU_VEHICLE -> showVehicleSettings()
+                        MENU_VIN -> showVehicleInfo()
                         MENU_MODULES -> showModules()
                         MENU_IMPORT -> showImportExport()
                         MENU_STATS -> {
@@ -369,6 +382,14 @@ class MainActivity : AppCompatActivity() {
                             selectScreen(SCREEN_CAND)
                         }
                         MENU_CAN_LOG -> withPassword { showCanLog() }
+                        MENU_OBD_PAUSE -> {
+                            if (ObdPause.isPaused(this@MainActivity)) ObdPause.resume(this@MainActivity)
+                            else {
+                                ObdPause.pause(this@MainActivity)
+                                Stats.track("obd_liberado")
+                                toast("OBD libre hasta las ${ObdPause.untilText(this@MainActivity)}. Ya puedes abrir la otra app.")
+                            }
+                        }
                         MENU_BG_WATCH -> {
                             if (backgroundWatchEnabled()) {
                                 confirmDisableBackgroundWatch()
@@ -417,8 +438,17 @@ class MainActivity : AppCompatActivity() {
         askStatsConsent()
         askOverlayPermissionOnce()
         checkTireReminder()
-        if (savedInstanceState == null) Stats.track("app_iniciada")
-        ensureBluetooth { autoConnect() }
+        if (savedInstanceState == null) Stats.track("app_iniciada", if (startedAtBoot) mapOf("origen" to "encendido") else emptyMap())
+        // Abierta al encender la pantalla: se queda minimizada vigilando (se conecta sola al adaptador)
+        if (savedInstanceState == null && startedAtBoot) {
+            window.decorView.postDelayed({ moveTaskToBack(true) }, 4000)
+        }
+        ContextCompat.registerReceiver(
+            this, obdPauseReceiver, android.content.IntentFilter(ObdPause.ACTION_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        startObdWatch()
+        if (ObdPause.isPaused(this)) setStatus("OBD libre hasta las ${ObdPause.untilText(this)}")
+        else ensureBluetooth { autoConnect() }
         startCanbusIfEnabled()
         checkForUpdates()
         startPeriodicUpdateCheck()
@@ -431,6 +461,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         if (!isChangingConfigurations) MonitorService.stop(this)
+        try { unregisterReceiver(obdPauseReceiver) } catch (e: Exception) { }
         stopCanbus(updateUi = false)
         pollJob?.cancel()
         connection?.close()
@@ -490,7 +521,9 @@ class MainActivity : AppCompatActivity() {
         list.add(TileDef(KEY_VOLT, "Batería", "V · 9–15", null, homeOf(KEY_VOLT, SCREEN_BAT)))
         list.add(TileDef(KEY_BOOST, "Turbo", "bar", null, homeOf(KEY_BOOST, SCREEN_OTHER)))
         // Datos de la caja CANbus de la pantalla (solo si es una TopWay)
-        if (car.connected) for (t in carTiles()) list.add(TileDef(t.key, t.label, t.unit, null, homeOf(t.key, SCREEN_OTHER)))
+        // Solo las que tienen dato: si la caja no manda el consumo, esas casillas no salen
+        if (car.connected) for (t in carTiles()) if (t.key in carKeysWithData(car))
+            list.add(TileDef(t.key, t.label, t.unit, null, homeOf(t.key, SCREEN_OTHER)))
         return list
     }
 
@@ -620,6 +653,7 @@ class MainActivity : AppCompatActivity() {
     private fun carTiles() = listOf(
         CarTile("car_temp", "Temp. exterior", "°C", true),
         CarTile("car_fuel", "Combustible", car.fuelUnit, true),
+        CarTile("car_speed", "Velocidad", "km/h", false),
         CarTile("car_km", "Km totales", "km", false),
         CarTile("car_cons", "Consumo instantáneo", car.instantConsumptionUnit, false),
         CarTile("car_avg", "Consumo medio", car.avgConsumptionUnit, false)
@@ -753,8 +787,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Casillas de la caja CANbus que tienen dato (las demás se ocultan). */
+    private fun carKeysWithData(d: TopWayCar.CarData): Set<String> = buildSet {
+        if (d.ambientTemp != null) add("car_temp")
+        if (d.fuel != null) add("car_fuel")
+        if (d.speed != null) add("car_speed")
+        if (d.totalKm != null) add("car_km")
+        if (d.instantConsumption != null) add("car_cons")
+        if (d.avgConsumption != null) add("car_avg")
+    }
+
+    /** RPM de la caja CANbus: si llegan, el reloj de RPM usa estas y no las del OBD. */
+    @Volatile private var carRpmAt = 0L
+    private fun carRpmFresh() = car.rpm != null && System.currentTimeMillis() - carRpmAt < 2000
+
     private fun applyCarData(d: TopWayCar.CarData) {
         val firstTime = d.connected && !car.connected
+        val keysChanged = carKeysWithData(d) != carKeysWithData(car)
         if (firstTime) {
             Stats.canbus = "con datos"
             if (!canbusReported) {
@@ -765,7 +814,15 @@ class MainActivity : AppCompatActivity() {
         val unitsChanged = d.fuelUnit != car.fuelUnit ||
             d.instantConsumptionUnit != car.instantConsumptionUnit || d.avgConsumptionUnit != car.avgConsumptionUnit
         car = d
-        if (firstTime || unitsChanged) buildGrid()
+        if (firstTime || unitsChanged || keysChanged) buildGrid()
+
+        d.rpm?.let { rpm ->
+            carRpmAt = System.currentTimeMillis()
+            val v = rpm.toDouble()
+            show("rpm", fmt(v, 0), colorFor("rpm", v))
+            updateRpmGauge(v)
+        }
+        d.totalKm?.let { checkKmMilestone(it.toLong()) }
 
         // Testigo de aceite con el aviso del propio coche. Solo nos fiamos de él cuando lo hemos
         // visto encenderse alguna vez (contacto puesto y motor parado): si la caja CANbus no
@@ -782,12 +839,17 @@ class MainActivity : AppCompatActivity() {
 
         setLightsLamp(d.headlight)
         updateBlinkers(d)
+        runOnUiThread {
+            val rev = findViewById<TextView>(R.id.lampReverse)
+            rev.visibility = if (d.reverse == true) View.VISIBLE else View.GONE
+        }
 
         fun f(v: Float?, decimals: Int) = fmt(v?.toDouble(), decimals)
         show("car_temp", f(d.ambientTemp, 1), d.ambientTemp?.let { outsideColor(it.toDouble()) } ?: Color.WHITE)
         updateOutsideTemp(d.ambientTemp?.toDouble())
         show("car_fuel", f(d.fuel, 0))
-        show("car_km", f(d.totalKm, 0))
+        show("car_km", d.totalKm?.let { String.format(Locale("es", "ES"), "%,.0f", it) } ?: "--")
+        show("car_speed", d.speed?.toString() ?: "--")
         show("car_cons", f(d.instantConsumption, 1))
         show("car_avg", f(d.avgConsumption, 1))
 
@@ -887,7 +949,8 @@ class MainActivity : AppCompatActivity() {
             .setMessage(
                 "¿Nos ayudas a saber cuánta gente usa nando_OBD2?\n\n" +
                     "Solo se envía un número aleatorio de instalación, la versión de la app y la de Android, " +
-                    "qué avisos salen y una vez al día los datos medios del filtro de partículas. " +
+                    "qué avisos salen, una vez al día los datos medios del filtro de partículas y " +
+                    "la marca, el modelo y el año del coche (sin el número de bastidor). " +
                     "Nada de ubicación ni nada personal.\n\n" +
                     "Puedes cambiarlo cuando quieras en Más ⋮."
             )
@@ -1569,7 +1632,8 @@ class MainActivity : AppCompatActivity() {
                     "☃️ Aviso de temperatura exterior baja (posible hielo, menos de 3 °C)\n" +
                     "🥵 Avisos de calor exterior (más de 36 °C y conducción suave por encima de 40 °C)\n" +
                     "🥶 Mensajes de calentamiento del motor (frío, templando, temperatura óptima)\n" +
-                    "🔔 Pitidos y ventanas flotantes de todos esos avisos\n\n" +
+                    "🔔 Pitidos y ventanas flotantes de todos esos avisos\n" +
+                    "🚗 Arranque automático al encender la pantalla del coche\n\n" +
                     "Con la app abierta en pantalla todo sigue funcionando igual. Puedes volver a activarla en Más ⋮."
             )
             .setPositiveButton("Desactivar") { _, _ ->
@@ -1830,6 +1894,35 @@ class MainActivity : AppCompatActivity() {
             tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 900)
             Handler(Looper.getMainLooper()).postDelayed({ tg.release() }, 1500)
         } catch (e: Exception) {
+        }
+    }
+
+    /**
+     * Cada 50.000 km: mensaje de celebración con música de «fase superada».
+     * La primera lectura solo guarda dónde está el coche, para no celebrar al instalar la app.
+     */
+    private fun checkKmMilestone(km: Long) {
+        if (km <= 0) return
+        val milestone = km / KM_MILESTONE
+        val saved = prefs.getLong(KEY_KM_MILESTONE, -1L)
+        if (saved < 0 || milestone < saved) {
+            prefs.edit().putLong(KEY_KM_MILESTONE, milestone).apply()
+            return
+        }
+        if (milestone == saved) return
+        prefs.edit().putLong(KEY_KM_MILESTONE, milestone).apply()
+        val reached = milestone * KM_MILESTONE
+        val text = String.format(Locale("es", "ES"), "%,d", reached)
+        val msg = KmCelebration.message(reached)
+        Stats.track("km_hito", mapOf("km" to reached))
+        KmCelebration.playLevelUp()
+        runOnUiThread {
+            if (inBackground) popup("🏆", "¡$text km!", msg, 0xFFFFC107.toInt())
+            else AlertDialog.Builder(this)
+                .setTitle("🏆 ¡$text km!")
+                .setMessage(msg)
+                .setPositiveButton("¡Vamos!", null)
+                .show()
         }
     }
 
@@ -2115,6 +2208,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 conn.connect()
                 connection = conn
+                retryObd = false
                 setStatus("Inicializando adaptador…")
                 val protocol = conn.initialize()
                 val baroKpa = readNumber(conn, "0133") { it.getOrNull(0)?.toDouble() } ?: 101.3
@@ -2126,6 +2220,7 @@ class MainActivity : AppCompatActivity() {
                 thermostatAlert = null
                 lastCoolantRead = 0L
                 runOnUiThread { askNotificationPermissionOnce() }
+                readVehicleOnce(conn, device.address)
                 pollLoop(conn, baroKpa)
             } catch (e: CancellationException) {
                 throw e
@@ -2141,6 +2236,113 @@ class MainActivity : AppCompatActivity() {
                 updateBanner(false, null)
             }
         }
+    }
+
+    // ---------------------------------------------------------------- Liberar el OBD para otra app
+
+    /** Tras una pausa se intenta reconectar cada minuto hasta que el vLinker quede libre. */
+    @Volatile private var retryObd = false
+    private var obdWatchJob: Job? = null
+
+    private val obdPauseReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) = applyObdPause()
+    }
+
+    private fun applyObdPause() = runOnUiThread {
+        if (ObdPause.isPaused(this)) {
+            retryObd = false
+            if (pollJob?.isActive == true) disconnect()
+            setStatus("OBD libre hasta las ${ObdPause.untilText(this)}")
+        } else {
+            retryObd = true
+            reconnectIfNeeded()
+        }
+    }
+
+    private fun startObdWatch() {
+        if (obdWatchJob?.isActive == true) return
+        obdWatchJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(60_000)
+                val until = ObdPause.until(this@MainActivity)
+                if (until > 0 && System.currentTimeMillis() >= until) {
+                    ObdPause.resume(this@MainActivity)   // fin de la pausa: avisa y reconecta
+                } else if (retryObd) {
+                    reconnectIfNeeded()
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun reconnectIfNeeded() {
+        if (ObdPause.isPaused(this)) return
+        if (connection != null) { retryObd = false; return }
+        if (pollJob?.isActive == true) return
+        val address = prefs.getString("last_device", null) ?: return
+        val adapter = bluetoothAdapter() ?: return
+        if (!adapter.isEnabled) return
+        try {
+            connectTo(adapter.getRemoteDevice(address))
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---------------------------------------------------------------- Vehículo (VIN)
+
+    /**
+     * Lee el VIN una vez por adaptador y lo guarda en el teléfono. A las estadísticas solo van
+     * fabricante, código de modelo (caracteres 4-8) y año: nunca el número de serie.
+     */
+    private fun readVehicleOnce(conn: ObdConnection, address: String) {
+        val key = KEY_VIN_PREFIX + address
+        if (prefs.getString(key, null) != null) return
+        val vin = Vin.read(conn) ?: run {
+            prefs.edit().putString(key, "").apply()   // el coche no lo da: no se vuelve a pedir
+            Stats.track("vehiculo", mapOf("vin" to "no disponible"))
+            return
+        }
+        prefs.edit().putString(key, vin).apply()
+        val info = Vin.decode(vin)
+        Stats.track(
+            "vehiculo",
+            buildMap {
+                put("marca", info.make)
+                put("fabricante", vin.take(3))
+                put("modelo_codigo", vin.take(3) + info.modelCode)
+                info.modelYear?.let { put("anio", it.toString()) }
+            }
+        )
+    }
+
+    private fun showVehicleInfo() {
+        val address = prefs.getString("last_device", null)
+        val vin = address?.let { prefs.getString(KEY_VIN_PREFIX + it, null) }
+        val text = when {
+            vin == null -> "Aún no se ha leído. Se lee solo la primera vez que la app se conecta al coche."
+            vin.isEmpty() -> "Este coche no da el número de bastidor (VIN) por OBD."
+            else -> {
+                val i = Vin.decode(vin)
+                "VIN: $vin\n\n" +
+                    "Fabricante: ${i.make} (${i.country})\n" +
+                    "Código de modelo: ${i.modelCode}\n" +
+                    "Año del modelo: ${i.modelYear ?: "no indicado"}\n" +
+                    "Planta: ${i.plant}\n\n" +
+                    "El VIN se queda en este dispositivo. A las estadísticas anónimas solo van fabricante, " +
+                    "código de modelo y año, para preparar plantillas de datos por modelo."
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🚗 Datos del vehículo")
+            .setMessage(text)
+            .setPositiveButton("OK", null)
+            .apply {
+                if (vin != null && address != null) setNeutralButton("Volver a leer") { _, _ ->
+                    prefs.edit().remove(KEY_VIN_PREFIX + address).apply()
+                    toast("Se leerá en la próxima conexión")
+                }
+            }
+            .show()
     }
 
     private fun disconnect() {
@@ -2181,6 +2383,11 @@ class MainActivity : AppCompatActivity() {
             var rpmNow: Double? = null
             for (p in StandardPids.ALL) {
                 if (!isVisible(p.key, SCREEN_OTHER)) continue
+                if (p.key == "rpm" && carRpmFresh()) {
+                    // Las RPM ya llegan de la caja CANbus de la pantalla: no hace falta pedirlas al OBD
+                    rpmNow = car.rpm?.toDouble()
+                    continue
+                }
                 val v = readNumber(conn, p.command, p.calc)
                 show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
                 if (p.key == "rpm") {
@@ -2202,6 +2409,7 @@ class MainActivity : AppCompatActivity() {
                 val coolant = StandardPids.ALL.first { it.key == "coolant" }
                 coolantNow = readNumber(conn, coolant.command, coolant.calc)
                 coolantNow?.let { lastCoolantTemp = it }
+                if (rpmNow == null && carRpmFresh()) rpmNow = car.rpm?.toDouble()
                 if (rpmNow == null) {
                     val rpmPid = StandardPids.ALL.first { it.key == "rpm" }
                     rpmNow = readNumber(conn, rpmPid.command, rpmPid.calc)
@@ -3275,7 +3483,8 @@ class MainActivity : AppCompatActivity() {
         if (!isChangingConfigurations) {
             inBackground = true
             // Vigilancia en segundo plano: mantiene viva la lectura mientras se usa otra app
-            if (backgroundWatchEnabled() && connection != null) MonitorService.start(this)
+            // (si se abrió sola al encender la pantalla, también aunque aún esté conectando)
+            if (backgroundWatchEnabled() && (connection != null || startedAtBoot)) MonitorService.start(this)
         }
         if (isChangingConfigurations || visibleSince == 0L) return   // un giro de pantalla no cuenta
         val seconds = ((System.currentTimeMillis() - visibleSince) / 1000).toInt()
@@ -3481,6 +3690,9 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_CAN_LOG = 8
         private const val MENU_CANDIDATES = 12
         private const val MENU_BG_WATCH = 14
+        private const val MENU_OBD_PAUSE = 15
+        private const val MENU_VIN = 16
+        private const val KEY_VIN_PREFIX = "vin_"
         private const val KEY_BG_WATCH = "background_watch"
         private const val MENU_STATS = 13
 
@@ -3492,6 +3704,9 @@ class MainActivity : AppCompatActivity() {
         /** Receptor de registros CAN (servidor/obd en el repositorio) */
         private const val LOG_UPLOAD_URL = "https://www.carballino.tv/obd/subir.php"
         private const val LOG_UPLOAD_KEY = "ca4daf463de133562d583556e4a0d795"
+        const val EXTRA_BOOT = "abierta_al_encender"
+        private const val KM_MILESTONE = 50_000L
+        private const val KEY_KM_MILESTONE = "km_milestone"
         private const val SCREEN_MAIN = "main"
         private const val SCREEN_FAP = "fap"
         private const val SCREEN_BAT = "bat"

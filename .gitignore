@@ -14,3 +14,5 @@ keystore.properties
 /app/play/
 /app/github/
 /servidor/obd/config.php
+# Registros CAN bajados de ver.php
+/[0-9]*_*.txt
