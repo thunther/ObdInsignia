@@ -437,10 +437,7 @@ class MainActivity : AppCompatActivity() {
         askOverlayPermissionOnce()
         checkTireReminder()
         if (savedInstanceState == null) Stats.track("app_iniciada", if (startedAtBoot) mapOf("origen" to "encendido") else emptyMap())
-        // Abierta al encender la pantalla: se queda minimizada vigilando (se conecta sola al adaptador)
-        if (savedInstanceState == null && startedAtBoot) {
-            window.decorView.postDelayed({ moveTaskToBack(true) }, 4000)
-        }
+        // Abierta desde la notificación de encendido: se conecta sola y, al salir, sigue vigilando
         ContextCompat.registerReceiver(
             this, obdPauseReceiver, android.content.IntentFilter(ObdPause.ACTION_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED
         )
@@ -1096,8 +1093,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Sube el registro CAN al servidor del desarrollador (carballino.tv). Devuelve el texto para el usuario. */
     private fun uploadCanLog(log: String, note: String): String = try {
-        // Se envía como un formulario web normal (lo que hace un navegador): el firewall del hosting
-        // bloquea los envíos «raros». El registro va comprimido y en base64 para que no revise su texto.
+        // Se envía como un formulario web normal, identificándose como nando_OBD2.
+        // El registro va comprimido (gzip + base64) para que ocupe menos.
         val gz = java.io.ByteArrayOutputStream().also { out ->
             java.util.zip.GZIPOutputStream(out).use { it.write(log.takeLast(900_000).toByteArray(Charsets.UTF_8)) }
         }.toByteArray()
@@ -1116,7 +1113,7 @@ class MainActivity : AppCompatActivity() {
         conn.setRequestProperty("Accept", "text/plain,text/html;q=0.9,*/*;q=0.8")
         conn.setRequestProperty(
             "User-Agent",
-            "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}) AppleWebKit/537.36 (KHTML, like Gecko) Mobile nando_OBD2/${BuildConfig.VERSION_NAME}"
+            "nando_OBD2/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE})"
         )
         conn.setFixedLengthStreamingMode(bytes.size)
         conn.outputStream.use { it.write(bytes) }
@@ -1664,7 +1661,7 @@ class MainActivity : AppCompatActivity() {
                     "🥵 Avisos de calor exterior (más de 36 °C y conducción suave por encima de 40 °C)\n" +
                     "🥶 Mensajes de calentamiento del motor (frío, templando, temperatura óptima)\n" +
                     "🔔 Pitidos y ventanas flotantes de todos esos avisos\n" +
-                    "🚗 Arranque automático al encender la pantalla del coche\n\n" +
+                    "🚗 Aviso para empezar a vigilar al encender la pantalla del coche\n\n" +
                     "Con la app abierta en pantalla todo sigue funcionando igual. Puedes volver a activarla en Más ⋮."
             )
             .setPositiveButton("Desactivar") { _, _ ->
