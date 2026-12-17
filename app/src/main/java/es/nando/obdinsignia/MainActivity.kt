@@ -134,7 +134,9 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val locationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) refreshSun(true) }
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+            if (r.values.any { it }) refreshSun(true)
+        }
     private val lampStates = HashMap<TextView, Lamp>()
     private var pollJob: Job? = null
 
@@ -2320,20 +2322,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun hasLocationPermission() =
+    private fun hasLocationPermission() = hasFineLocation() ||
         ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /** El GPS de la pantalla solo se puede usar con el permiso de ubicación precisa (la aproximada usa la red). */
+    private fun hasFineLocation() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     private fun askLocationOnce() {
-        if (hasLocationPermission() || prefs.getBoolean(KEY_SUN_ASKED, false)) return
+        if (hasFineLocation() || prefs.getBoolean(KEY_SUN_ASKED, false)) return
         prefs.edit().putBoolean(KEY_SUN_ASKED, true).apply()
         AlertDialog.Builder(this)
             .setTitle("☀️ Amanecer y atardecer")
             .setMessage(
-                "Para mostrar a qué hora amanece y anochece donde estás, la app necesita tu ubicación aproximada.\n\n" +
-                    "Se usa solo en este dispositivo para hacer el cálculo: no se envía a ningún sitio."
+                "Para mostrar a qué hora amanece y anochece donde estás, la app necesita la ubicación (GPS).\n\n" +
+                    "Se redondea a ~1 km y se usa solo en este dispositivo para hacer el cálculo: no se envía a ningún sitio."
             )
             .setPositiveButton("Permitir") { _, _ ->
-                locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                locationPermissionLauncher.launch(
+                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                )
             }
             .setNegativeButton("Ahora no", null)
             .show()
@@ -2348,6 +2356,7 @@ class MainActivity : AppCompatActivity() {
                 android.location.LocationManager.GPS_PROVIDER,
                 android.location.LocationManager.PASSIVE_PROVIDER
             ).filter { try { lm.isProviderEnabled(it) } catch (e: Exception) { false } }
+                .filter { hasFineLocation() || it == android.location.LocationManager.NETWORK_PROVIDER }
             val best = providers.mapNotNull { try { lm.getLastKnownLocation(it) } catch (e: Exception) { null } }
                 .maxByOrNull { it.time }
             if (best != null) setSunPosition(best.latitude, best.longitude)
@@ -2391,21 +2400,38 @@ class MainActivity : AppCompatActivity() {
             val min = (ms / 60_000).coerceAtLeast(0)
             return if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
         }
-        val light = left(set - rise)
+        // «9 horas y 5 minutos de día, mañana 1 minuto más»
+        val dayMin = ((set - rise) / 60_000).toInt()
+        val tomorrowTimes = SunTimes.forDay(lat, lon, tomorrow)
+        fun plural(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
+        val daylight = buildString {
+            append(plural(dayMin / 60, "hora", "horas")).append(" y ").append(plural(dayMin % 60, "minuto", "minutos"))
+            append(" de día")
+            tomorrowTimes?.let { (r2, s2) ->
+                val diff = ((s2 - r2) / 60_000).toInt() - dayMin
+                append(
+                    when {
+                        diff > 0 -> ", mañana ${plural(diff, "minuto", "minutos")} más"
+                        diff < 0 -> ", mañana ${plural(-diff, "minuto", "minutos")} menos"
+                        else -> ", mañana lo mismo"
+                    }
+                )
+            }
+        }
         when {
             now < rise -> {
                 show(KEY_SUN, fmt.format(Date(rise)), 0xFFFFC107.toInt())
-                showHint(KEY_SUN, "🌅 Amanece en ${left(rise - now)}\nAtardecer ${fmt.format(Date(set))} · $light de luz")
+                showHint(KEY_SUN, "🌅 Amanece en ${left(rise - now)} · atardecer ${fmt.format(Date(set))}\n$daylight")
             }
             now < set -> {
                 show(KEY_SUN, fmt.format(Date(set)), 0xFFFF9800.toInt())
-                showHint(KEY_SUN, "🌇 Atardece en ${left(set - now)}\nAmaneció ${fmt.format(Date(rise))} · $light de luz")
+                showHint(KEY_SUN, "🌇 Atardece en ${left(set - now)} · amaneció ${fmt.format(Date(rise))}\n$daylight")
             }
             else -> {
-                val next = SunTimes.forDay(lat, lon, tomorrow)?.first
+                val next = tomorrowTimes?.first
                 show(KEY_SUN, next?.let { fmt.format(Date(it)) } ?: "--", 0xFF90CAF9.toInt())
                 showHint(KEY_SUN, "🌙 " + (next?.let { "Amanece en ${left(it - now)}" } ?: "Noche") +
-                    "\nAnocheció ${fmt.format(Date(set))}")
+                    " · anocheció ${fmt.format(Date(set))}\n$daylight")
             }
         }
     }
@@ -3984,7 +4010,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SUN = "sun"
         private const val KEY_SUN_LAT = "sun_lat"
         private const val KEY_SUN_LON = "sun_lon"
-        private const val KEY_SUN_ASKED = "sun_location_asked"
+        private const val KEY_SUN_ASKED = "sun_location_asked_gps"   // nueva clave: se vuelve a pedir, ahora con GPS
         private const val KEY_KM_MILESTONE = "km_milestone"
         private const val SCREEN_MAIN = "main"
         private const val SCREEN_FAP = "fap"
