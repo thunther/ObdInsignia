@@ -132,14 +132,11 @@ class CanBusService : Service() {
                     lastReverseAt = System.currentTimeMillis()
                     if (canData.reverse != true) canData = canData.copy(connected = true, reverse = true)
                 }
-                // RPM (bytes 0-1) y velocidad en km/h (byte 4)
-                0x32 -> if (b.size > 4) {
+                // RPM (bytes 0-1). El byte 4 NO es la velocidad (vale ~13 al ralentí y 0 al acelerar/retener:
+                // parece inyección/consumo). La velocidad aún no está identificada en este mensaje.
+                0x32 -> if (b.size > 1) {
                     val rpm = b[0] * 256 + b[1]
-                    canData = canData.copy(
-                        connected = true,
-                        rpm = if (rpm in 0..8000) rpm else canData.rpm,
-                        speed = if (b[4] in 0..250) b[4] else canData.speed
-                    )
+                    if (rpm in 0..8000) canData = canData.copy(connected = true, rpm = rpm)
                     checkReverseEnded()
                 }
                 0x31 -> if (b.size > 2) {

@@ -57,6 +57,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
@@ -131,6 +133,8 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val locationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) refreshSun(true) }
     private val lampStates = HashMap<TextView, Lamp>()
     private var pollJob: Job? = null
 
@@ -442,6 +446,7 @@ class MainActivity : AppCompatActivity() {
             this, obdPauseReceiver, android.content.IntentFilter(ObdPause.ACTION_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED
         )
         startObdWatch()
+        startSunWatch()
         if (ObdPause.isPaused(this)) setStatus("OBD libre hasta las ${ObdPause.untilText(this)}")
         else ensureBluetooth { autoConnect() }
         startCanbusIfEnabled()
@@ -508,13 +513,14 @@ class MainActivity : AppCompatActivity() {
         for (p in StandardPids.ALL) {
             val unit = when (p.key) {
                 "rpm" -> "rpm · 0–$rpmMax"
-                "coolant" -> "°C · 40–120"
+                "coolant" -> "°C"
                 else -> p.unit
             }
             list.add(TileDef(p.key, p.label, unit, null, homeOf(p.key, SCREEN_OTHER)))
         }
         list.add(TileDef(KEY_VOLT, "Batería", "V · 9–15", null, homeOf(KEY_VOLT, SCREEN_BAT)))
         list.add(TileDef(KEY_BOOST, "Turbo", "bar", null, homeOf(KEY_BOOST, SCREEN_OTHER)))
+        list.add(TileDef(KEY_SUN, "Sol", "h", null, homeOf(KEY_SUN, SCREEN_OTHER)))
         // Datos de la caja CANbus de la pantalla (solo si es una TopWay)
         // Solo las que tienen dato: si la caja no manda el consumo, esas casillas no salen
         if (car.connected) for (t in carTiles()) if (t.key in carKeysWithData(car))
@@ -1392,6 +1398,7 @@ class MainActivity : AppCompatActivity() {
         val tile = Tile(label, unit, values[key] ?: "--", custom != null)
         tile.valueView.setTextColor(colors[key] ?: Color.WHITE)
         if (key == "car_temp") tile.largeWithUnitBeside()
+        if (key == "coolant") tile.unitBeside()   // refrigerante: unidad a la derecha y consejos más grandes
         tile.root.setOnLongClickListener {
             if (onLongPress != null) onLongPress() else showTileMenu(key, label, defaultHome(key, custom), custom)
             true
@@ -1503,6 +1510,18 @@ class MainActivity : AppCompatActivity() {
         var bigText = false
             private set
 
+        /** Consejos de texto más grandes y valor reducido mientras se muestran (refrigerante). */
+        var bigAdvice = false
+            private set
+        var normalValueSize = 0f
+
+        /** Unidad a la derecha del valor, sin agrandar nada. */
+        fun unitBeside() {
+            bigAdvice = true
+            normalValueSize = valueView.textSize / resources.displayMetrics.scaledDensity
+            moveUnitBeside(unitView)
+        }
+
         /** Letra más grande y la unidad a la derecha del valor (temperatura exterior). */
         fun largeWithUnitBeside() {
             bigText = true
@@ -1510,12 +1529,19 @@ class MainActivity : AppCompatActivity() {
             unit.textSize = 22f
             unit.setTextColor(0xFFDDDDDD.toInt())
             hintView.textSize = 36f
+            moveUnitBeside(unit)
+        }
+
+        private fun moveUnitBeside(unit: TextView) {
             root.removeView(valueView)
             root.removeView(unit)
             val row = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                addView(valueView)
+                // El valor ocupaba el ancho completo y empujaba la unidad fuera de la casilla
+                addView(valueView, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ))
                 addView(unit, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { leftMargin = dp(6) })
@@ -1540,8 +1566,13 @@ class MainActivity : AppCompatActivity() {
     private fun setHintView(tile: Tile, hint: String?) {
         tile.hintView.text = hint ?: ""
         // Un emoji solo se ve grande; los consejos de texto, en pequeño
-        tile.hintView.textSize = if (hint != null && hint.length <= 4) (if (tile.bigText) 36f else 30f) else 12f
+        val textHint = hint != null && hint.length > 4
+        tile.hintView.textSize = if (!textHint) (if (tile.bigText) 36f else 30f) else if (tile.bigAdvice) 18f else 12f
         tile.hintView.visibility = if (hint == null) View.GONE else View.VISIBLE
+        // Refrigerante: mientras sale el consejo, los grados se ven al 60 % para dejarle sitio
+        if (tile.bigAdvice && tile.normalValueSize > 0f) {
+            tile.valueView.textSize = if (textHint) tile.normalValueSize * 0.6f else tile.normalValueSize
+        }
     }
 
     /** Fondo especial de una casilla (null = el normal). Se conserva al cambiar de pestaña. */
@@ -1646,7 +1677,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Antes de desactivar la vigilancia en segundo plano, explica todo lo que se deja de vigilar. */
+    /** Antes de desactivar la vigilancia en segundo plano, explica qué se deja de vigilar. */
     private fun confirmDisableBackgroundWatch() {
         AlertDialog.Builder(this)
             .setTitle("¿Desactivar la vigilancia en segundo plano?")
@@ -2265,6 +2296,125 @@ class MainActivity : AppCompatActivity() {
                 updateBanner(false, null)
             }
         }
+    }
+
+    // ---------------------------------------------------------------- Amanecer y atardecer
+
+    /** Última posición conocida (solo se guarda en el dispositivo, redondeada: no hace falta más precisión). */
+    private var sunLat: Double? = null
+    private var sunLon: Double? = null
+    private var sunJob: Job? = null
+
+    private fun startSunWatch() {
+        sunLat = prefs.getFloat(KEY_SUN_LAT, Float.NaN).toDouble().takeIf { !it.isNaN() }
+        sunLon = prefs.getFloat(KEY_SUN_LON, Float.NaN).toDouble().takeIf { !it.isNaN() }
+        askLocationOnce()
+        if (sunJob?.isActive == true) return
+        sunJob = lifecycleScope.launch {
+            var n = 0
+            while (isActive) {
+                refreshSun(n % 30 == 0)   // posición cada 30 min; el cálculo cada minuto
+                n++
+                delay(60_000)
+            }
+        }
+    }
+
+    private fun hasLocationPermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun askLocationOnce() {
+        if (hasLocationPermission() || prefs.getBoolean(KEY_SUN_ASKED, false)) return
+        prefs.edit().putBoolean(KEY_SUN_ASKED, true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("☀️ Amanecer y atardecer")
+            .setMessage(
+                "Para mostrar a qué hora amanece y anochece donde estás, la app necesita tu ubicación aproximada.\n\n" +
+                    "Se usa solo en este dispositivo para hacer el cálculo: no se envía a ningún sitio."
+            )
+            .setPositiveButton("Permitir") { _, _ ->
+                locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+            .setNegativeButton("Ahora no", null)
+            .show()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun refreshSun(updateLocation: Boolean) {
+        if (updateLocation && hasLocationPermission()) {
+            val lm = getSystemService(LOCATION_SERVICE) as android.location.LocationManager
+            val providers = listOf(
+                android.location.LocationManager.NETWORK_PROVIDER,
+                android.location.LocationManager.GPS_PROVIDER,
+                android.location.LocationManager.PASSIVE_PROVIDER
+            ).filter { try { lm.isProviderEnabled(it) } catch (e: Exception) { false } }
+            val best = providers.mapNotNull { try { lm.getLastKnownLocation(it) } catch (e: Exception) { null } }
+                .maxByOrNull { it.time }
+            if (best != null) setSunPosition(best.latitude, best.longitude)
+            else providers.firstOrNull { it != android.location.LocationManager.PASSIVE_PROVIDER }?.let { provider ->
+                // Sin posición guardada: se pide una y se deja de escuchar al recibirla
+                try {
+                    lm.requestLocationUpdates(provider, 0L, 0f, object : android.location.LocationListener {
+                        override fun onLocationChanged(loc: android.location.Location) {
+                            lm.removeUpdates(this)
+                            setSunPosition(loc.latitude, loc.longitude)
+                            refreshSun(false)
+                        }
+                        override fun onProviderEnabled(p: String) {}
+                        override fun onProviderDisabled(p: String) {}
+                        @Deprecated("Deprecated in Java")
+                        override fun onStatusChanged(p: String?, s: Int, b: android.os.Bundle?) {}
+                    }, mainLooper)
+                } catch (e: Exception) {
+                }
+            }
+        }
+        val lat = sunLat
+        val lon = sunLon
+        if (lat == null || lon == null) {
+            show(KEY_SUN, "--")
+            showHint(KEY_SUN, if (hasLocationPermission()) "Buscando ubicación…" else "Sin permiso de ubicación")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val today = Calendar.getInstance()
+        val tomorrow = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+        val t = SunTimes.forDay(lat, lon, today)
+        val fmt = java.text.SimpleDateFormat("HH:mm", Locale.getDefault())
+        if (t == null) {
+            show(KEY_SUN, "--")
+            showHint(KEY_SUN, "Hoy no sale o no se pone el sol aquí")
+            return
+        }
+        val (rise, set) = t
+        fun left(ms: Long): String {
+            val min = (ms / 60_000).coerceAtLeast(0)
+            return if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
+        }
+        val light = left(set - rise)
+        when {
+            now < rise -> {
+                show(KEY_SUN, fmt.format(Date(rise)), 0xFFFFC107.toInt())
+                showHint(KEY_SUN, "🌅 Amanece en ${left(rise - now)}\nAtardecer ${fmt.format(Date(set))} · $light de luz")
+            }
+            now < set -> {
+                show(KEY_SUN, fmt.format(Date(set)), 0xFFFF9800.toInt())
+                showHint(KEY_SUN, "🌇 Atardece en ${left(set - now)}\nAmaneció ${fmt.format(Date(rise))} · $light de luz")
+            }
+            else -> {
+                val next = SunTimes.forDay(lat, lon, tomorrow)?.first
+                show(KEY_SUN, next?.let { fmt.format(Date(it)) } ?: "--", 0xFF90CAF9.toInt())
+                showHint(KEY_SUN, "🌙 " + (next?.let { "Amanece en ${left(it - now)}" } ?: "Noche") +
+                    "\nAnocheció ${fmt.format(Date(set))}")
+            }
+        }
+    }
+
+    private fun setSunPosition(lat: Double, lon: Double) {
+        // Redondeado a ~1 km: suficiente para el cálculo
+        sunLat = Math.round(lat * 100) / 100.0
+        sunLon = Math.round(lon * 100) / 100.0
+        prefs.edit().putFloat(KEY_SUN_LAT, sunLat!!.toFloat()).putFloat(KEY_SUN_LON, sunLon!!.toFloat()).apply()
     }
 
     // ---------------------------------------------------------------- Liberar el OBD para otra app
@@ -3831,6 +3981,10 @@ class MainActivity : AppCompatActivity() {
         private const val LOG_UPLOAD_KEY = "ca4daf463de133562d583556e4a0d795"
         const val EXTRA_BOOT = "abierta_al_encender"
         private const val KM_MILESTONE = 50_000L
+        private const val KEY_SUN = "sun"
+        private const val KEY_SUN_LAT = "sun_lat"
+        private const val KEY_SUN_LON = "sun_lon"
+        private const val KEY_SUN_ASKED = "sun_location_asked"
         private const val KEY_KM_MILESTONE = "km_milestone"
         private const val SCREEN_MAIN = "main"
         private const val SCREEN_FAP = "fap"
