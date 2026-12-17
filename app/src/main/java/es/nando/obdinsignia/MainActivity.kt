@@ -656,7 +656,7 @@ class MainActivity : AppCompatActivity() {
     private fun carTiles() = listOf(
         CarTile("car_temp", "Temp. exterior", "°C", true),
         CarTile("car_fuel", "Combustible", car.fuelUnit, true),
-        CarTile("car_speed", "Velocidad", "km/h", false),
+        CarTile("car_speed", "Velocidad (pantalla)", "km/h", false),
         CarTile("car_km", "Km totales", "km", false),
         CarTile("car_cons", "Consumo instantáneo", car.instantConsumptionUnit, false),
         CarTile("car_avg", "Consumo medio", car.avgConsumptionUnit, false)
@@ -991,27 +991,30 @@ class MainActivity : AppCompatActivity() {
             setTextIsSelectable(true)
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        val scroll = ScrollView(this).apply { addView(text) }
-
         // Marcas: escribe qué vas a activar en el coche y pulsa ON / OFF al encenderlo y apagarlo
         val function = EditText(this).apply {
-            hint = "1. Nombre de la función"
+            hint = "Otra función (escríbela)"
             setSingleLine()
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        fun mark(state: String) {
-            val name = function.text.toString().trim()
-            if (name.isEmpty()) {
-                toast("Escribe primero el nombre de la función (paso 1)")
-                function.requestFocus()
-                return
-            }
+        val marked = linkedSetOf<String>()   // para la nota del envío
+        fun markWith(name: String, state: String) {
+            marked.add(name)
             if (testMode) testLog.append(time.format(java.util.Date())).append("  ========== $name $state ==========\n")
             sendBroadcast(
                 Intent(CanBusService.ACTION_MARK).setPackage(packageName)
                     .putExtra(CanBusService.EXTRA_MARK, "$name $state")
             )
             toast("Marcado: $name $state")
+        }
+        fun mark(state: String) {
+            val name = function.text.toString().trim()
+            if (name.isEmpty()) {
+                toast("Escribe primero el nombre de la función")
+                function.requestFocus()
+                return
+            }
+            markWith(name, state)
         }
         val markRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1027,14 +1030,45 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { mark("OFF") }
             })
         }
+        // Botones rápidos: un toque = ON (se queda verde), otro toque = OFF
+        val quick = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), 0)
+        }
+        val active = mutableSetOf<String>()
+        for ((group, names) in CAN_QUICK_MARKS) {
+            quick.addView(makeText(group, 13f, 0xFFFF9800.toInt()).apply {
+                gravity = Gravity.START
+                setPadding(dp(4), dp(8), 0, dp(2))
+            })
+            names.chunked(3).forEach { rowNames ->
+                quick.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    for (name in rowNames) addView(Button(this@MainActivity).apply {
+                        setText(name)
+                        textSize = 12f
+                        isAllCaps = false
+                        setOnClickListener {
+                            val on = name !in active
+                            if (on) active.add(name) else active.remove(name)
+                            markWith(name, if (on) "ON" else "OFF")
+                            background.setTint(if (on) 0xFF2E7D32.toInt() else 0xFF5A5A5A.toInt())
+                            setText(if (on) "● $name" else name)
+                        }
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    // Huecos para que la última fila no estire los botones
+                    repeat(3 - rowNames.size) { addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f)) }
+                })
+            }
+        }
+
         // Instrucciones paso a paso para quien no sepa qué es esto
         val steps = makeText(
             "Así me ayudas a que la app lea más cosas de tu coche (luces, puertas, climatizador…):\n\n" +
-                "1. Escribe el nombre de la función que vas a probar (ej. «luces de cruce», «puerta conductor»).\n" +
-                "2. Pulsa ON justo cuando la ACTIVES en el coche.\n" +
-                "3. Espera unos 10 segundos y pulsa OFF justo cuando la DESACTIVES.\n" +
-                "4. Repite con otras funciones si quieres (cambia el nombre antes).\n" +
-                "5. Al terminar, pulsa «Enviar al desarrollador». Solo se envían datos técnicos de la pantalla, nada personal.",
+                "1. Toca el botón de la función JUSTO cuando la ACTIVES en el coche: se pone verde.\n" +
+                "2. Espera unos 10 segundos y vuelve a tocarlo JUSTO cuando la DESACTIVES.\n" +
+                "3. Repite con las funciones que quieras. Si no está en la lista, escríbela abajo y usa ON / OFF.\n" +
+                "4. Al terminar, pulsa «Enviar al desarrollador». Solo se envían datos técnicos de la pantalla, nada personal.",
             14f, 0xFFDDDDDD.toInt()
         ).apply {
             gravity = Gravity.START
@@ -1043,17 +1077,23 @@ class MainActivity : AppCompatActivity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(steps)
+            addView(quick)
+            addView(makeText("Otra función", 13f, 0xFFFF9800.toInt()).apply {
+                gravity = Gravity.START
+                setPadding(dp(16), dp(10), dp(16), 0)
+            })
             addView(markRow)
             addView(makeText("Datos que van llegando:", 13f, 0xFFAAAAAA.toInt()).apply {
                 gravity = Gravity.START
                 setPadding(dp(16), dp(10), dp(16), 0)
             })
-            addView(scroll)
+            addView(text)
         }
+        val scroll = ScrollView(this).apply { addView(content) }
         var refresh: Job? = null
         val dialog = AlertDialog.Builder(this)
             .setTitle("Registro CAN: ayúdame a mejorar la app")
-            .setView(content)
+            .setView(scroll)
             .setPositiveButton("Compartir", null)
             .setNeutralButton("Enviar al desarrollador", null)
             .setNegativeButton("Cerrar", null)
@@ -1078,7 +1118,7 @@ class MainActivity : AppCompatActivity() {
                     "REGISTRO DE PRUEBA (sin caja CANbus)\nDispositivo: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n\n" +
                         testLog.ifEmpty { "(sin marcas)" }
                 else canStatus + "\n\nHistorial completo:\n" + canHistory
-                val note = function.text.toString().trim()
+                val note = marked.joinToString(", ").ifEmpty { function.text.toString().trim() }
                 lifecycleScope.launch {
                     val result = withContext(Dispatchers.IO) { uploadCanLog(log, note) }
                     button.isEnabled = true
@@ -4006,6 +4046,20 @@ class MainActivity : AppCompatActivity() {
         private const val LOG_UPLOAD_URL = "https://www.carballino.tv/obd/subir.php"
         private const val LOG_UPLOAD_KEY = "ca4daf463de133562d583556e4a0d795"
         const val EXTRA_BOOT = "abierta_al_encender"
+
+        /** Funciones típicas para marcar en el registro CAN con un toque. */
+        private val CAN_QUICK_MARKS = listOf(
+            "Luces" to listOf("Posición", "Cortas", "Largas", "Ráfaga", "Antiniebla del.", "Antiniebla tras.",
+                "Interm. izq.", "Interm. der.", "4 intermitentes", "Aparcam. izq.", "Aparcam. der.", "Luz interior"),
+            "Puertas y ventanillas" to listOf("Puerta conductor", "Puerta copiloto", "Puerta tras. izq.", "Puerta tras. der.",
+                "Maletero", "Capó", "Vent. conductor", "Vent. copiloto", "Vent. traseras", "Cierre centralizado"),
+            "Conducción" to listOf("Contacto", "Arranque motor", "Marcha atrás", "Freno de mano", "Pedal de freno",
+                "Embrague", "Modo 1 (Normal)", "Modo 2 (Sport)", "Modo 3 (Tour)", "ESP off", "Cinturón conductor",
+                "Limpiaparabrisas"),
+            "Climatizador" to listOf("Clima AUTO", "A/C", "Clima OFF", "Recirculación", "Ventilador +", "Ventilador −",
+                "Temp. izq. +", "Temp. izq. −", "Temp. der. +", "Temp. der. −", "Bizona (dual)", "Reparto aire",
+                "Desempañado", "Luneta térmica", "Asiento calef. izq.", "Asiento calef. der.")
+        )
         private const val KM_MILESTONE = 50_000L
         private const val KEY_SUN = "sun"
         private const val KEY_SUN_LAT = "sun_lat"
