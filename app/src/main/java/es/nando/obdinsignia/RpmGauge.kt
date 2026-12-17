@@ -32,20 +32,20 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
 
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6 * density
+        strokeWidth = 9 * density   // 50 % más gruesa que al principio (6)
         strokeCap = Paint.Cap.ROUND
         color = 0xFF3A3A3A.toInt()
     }
     private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6 * density
+        strokeWidth = 9 * density   // 50 % más gruesa que al principio (6)
         strokeCap = Paint.Cap.ROUND
     }
     private val path = Path()
     private val part = Path()
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 9 * density
+        strokeWidth = 13 * density
         strokeCap = Paint.Cap.ROUND
         color = 0xFFFFFFFF.toInt()
     }
@@ -78,6 +78,19 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
         }
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
 
+    /** Motor muy frío: el marco entero parpadea. */
+    var blink = false
+        set(v) {
+            if (field != v) { field = v; invalidateSelf() }
+        }
+
+    /** Motor calentándose: un punto rojo recorre el marco cada [ballPeriodMs] ms (0 = sin punto). */
+    var ballPeriodMs = 0L
+        set(v) {
+            if (field != v) { field = v; invalidateSelf() }
+        }
+    private val ball = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF3B30.toInt() }
+
     /** Lanza la secuencia de luces ascendente durante [ms] milisegundos. */
     fun chase(ms: Long = 5000) {
         chaseUntil = System.currentTimeMillis() + ms
@@ -87,7 +100,7 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.width() <= 0 || b.height() <= 0) return
-        val inset = 5 * density
+        val inset = 7 * density   // margen para el trazo más grueso
         val r = 14 * density
         val l = b.left + inset
         val t = b.top + inset
@@ -100,23 +113,37 @@ class RpmGaugeDrawable(private val density: Float) : Drawable() {
         path.lineTo(rt - r, t)
         path.arcTo(RectF(rt - 2 * r, t, rt, t + 2 * r), 270f, 90f)
         path.lineTo(rt, bt)
-        canvas.drawPath(path, track)
+        val now = System.currentTimeMillis()
+        // Parpadeo: medio segundo visible, medio segundo apagado
+        val hidden = blink && (now / 500) % 2 == 1L
+        if (!hidden) canvas.drawPath(path, track)
 
         if (steeringMode) {
             drawSteering(canvas, l, t, rt, bt, r)
             return
         }
 
-        if (fraction > 0f) {
+        if (fraction > 0f && !hidden) {
             val pm = PathMeasure(path, false)
             part.reset()
             pm.getSegment(0f, pm.length * fraction, part, true)
             bar.color = barColor
             canvas.drawPath(part, bar)
         }
+        if (blink) invalidateSelf()
+
+        // «Lanzamiento de pelota»: sale rápido desde abajo a la izquierda y frena al llegar al otro lado
+        if (ballPeriodMs > 0) {
+            val pm = PathMeasure(path, false)
+            val p = (now % ballPeriodMs) / ballPeriodMs.toFloat()
+            val eased = 1f - (1f - p) * (1f - p)
+            val pos = FloatArray(2)
+            pm.getPosTan(pm.length * eased, pos, null)
+            canvas.drawCircle(pos[0], pos[1], 6.5f * density, ball)
+            invalidateSelf()
+        }
 
         // Secuencia de luces: 4 destellos que recorren el marco (hacia arriba o, al regenerar, hacia abajo)
-        val now = System.currentTimeMillis()
         val ascending = now < chaseUntil
         if (ascending || reverseChase) {
             val pm = PathMeasure(path, false)

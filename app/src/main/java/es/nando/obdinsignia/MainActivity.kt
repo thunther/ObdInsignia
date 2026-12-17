@@ -522,7 +522,7 @@ class MainActivity : AppCompatActivity() {
         }
         list.add(TileDef(KEY_VOLT, "Batería", "V · 9–15", null, homeOf(KEY_VOLT, SCREEN_BAT)))
         list.add(TileDef(KEY_BOOST, "Turbo", "bar", null, homeOf(KEY_BOOST, SCREEN_OTHER)))
-        list.add(TileDef(KEY_SUN, "Sol", "h", null, homeOf(KEY_SUN, SCREEN_OTHER)))
+        list.add(TileDef(KEY_SUN, "Amanecer · Atardecer", "", null, homeOf(KEY_SUN, SCREEN_OTHER)))
         // Datos de la caja CANbus de la pantalla (solo si es una TopWay)
         // Solo las que tienen dato: si la caja no manda el consumo, esas casillas no salen
         if (car.connected) for (t in carTiles()) if (t.key in carKeysWithData(car))
@@ -536,7 +536,15 @@ class MainActivity : AppCompatActivity() {
             val all = allTiles().associateBy { it.key }
             pinned.mapNotNull { all[it] }
         } else {
+            // Orden elegido por el usuario (las nuevas, al final)
+            val saved = prefs.getString(KEY_ORDER_PREFIX + screen, null)?.split("\n").orEmpty()
             allTiles().filter { it.home == screen }
+                .sortedBy { t -> saved.indexOf(t.key).let { if (it < 0) Int.MAX_VALUE else it } }
+        }
+        currentOrder = tilesHere.map { it.key }
+        if (reorderMode) addFullWidthButton("✓ Listo · mantén pulsada una casilla y arrástrala a su sitio") {
+            reorderMode = false
+            buildGrid()
         }
         // Aviso de la novedad al principio de la Principal, hasta que se pulse
         if (screen == SCREEN_MAIN && !prefs.getBoolean(KEY_TIRE_PROMO, false) && !tire.enabled) addTirePromo()
@@ -1371,6 +1379,45 @@ class MainActivity : AppCompatActivity() {
             byCommand.drop(2) + KEY_BOOST).filterNotNull()
     }
 
+    // ---------------------------------------------------------------- Ordenar arrastrando
+
+    /** Modo ordenar: mantener pulsada una casilla la levanta para arrastrarla. */
+    private var reorderMode = false
+    /** Orden de las casillas de la pestaña que se está viendo */
+    private var currentOrder: List<String> = emptyList()
+
+    private fun startTileDrag(key: String, view: View) {
+        view.startDragAndDrop(null, View.DragShadowBuilder(view), key, 0)
+        view.alpha = 0.3f
+    }
+
+    private fun enableTileDrop(key: String, view: View) {
+        view.setOnDragListener { v, e ->
+            when (e.action) {
+                android.view.DragEvent.ACTION_DRAG_ENTERED -> { if (e.localState != key) v.scaleX = 0.92f; v.scaleY = v.scaleX }
+                android.view.DragEvent.ACTION_DRAG_EXITED -> { v.scaleX = 1f; v.scaleY = 1f }
+                android.view.DragEvent.ACTION_DROP -> {
+                    v.scaleX = 1f; v.scaleY = 1f
+                    val dragged = e.localState as? String
+                    if (dragged != null && dragged != key) moveInOrder(dragged, key)
+                }
+                android.view.DragEvent.ACTION_DRAG_ENDED -> { v.alpha = 1f; v.scaleX = 1f; v.scaleY = 1f }
+            }
+            true
+        }
+    }
+
+    /** Coloca [dragged] en el sitio de [target] y guarda el orden de la pestaña. */
+    private fun moveInOrder(dragged: String, target: String) {
+        val order = currentOrder.toMutableList()
+        val to = order.indexOf(target)
+        if (!order.remove(dragged) || to < 0) return
+        order.add(to.coerceAtMost(order.size), dragged)
+        if (currentScreen == SCREEN_MAIN) savePinned(order + (pinned - order.toSet()))
+        else prefs.edit().putString(KEY_ORDER_PREFIX + currentScreen, order.joinToString("\n")).apply()
+        grid.post { buildGrid() }
+    }
+
     private fun savePinned(list: List<String>) {
         pinned = list
         prefs.edit().putString(KEY_PINNED, list.joinToString("\n")).apply()
@@ -1405,6 +1452,11 @@ class MainActivity : AppCompatActivity() {
                 toast("Añadido a la Principal")
             }
         )
+        actions.add("Ordenar casillas (arrastrar)" to {
+            reorderMode = true
+            buildGrid()
+            toast("Mantén pulsada una casilla y arrástrala a su nuevo sitio")
+        })
         for (sec in SECTIONS.filter { it != home }) actions.add("Mover a «${SCREEN_NAMES[sec]}»" to { moveTile(key, sec) })
         if (custom != null) actions.add("Borrar" to { confirmDelete(custom) })
         AlertDialog.Builder(this)
@@ -1441,12 +1493,19 @@ class MainActivity : AppCompatActivity() {
         tile.valueView.setTextColor(colors[key] ?: Color.WHITE)
         if (key == "car_temp") tile.largeWithUnitBeside()
         if (key == "coolant") tile.unitBeside()   // refrigerante: unidad a la derecha y consejos más grandes
+        if (key == KEY_SUN) tile.valueView.textSize = 30f   // dos horas en la misma línea
         tile.root.setOnLongClickListener {
-            if (onLongPress != null) onLongPress() else showTileMenu(key, label, defaultHome(key, custom), custom)
+            when {
+                reorderMode && onLongPress == null -> startTileDrag(key, tile.root)
+                onLongPress != null -> onLongPress()
+                else -> showTileMenu(key, label, defaultHome(key, custom), custom)
+            }
             true
         }
+        if (reorderMode && onLongPress == null) enableTileDrop(key, tile.root)
         val lp = GridLayout.LayoutParams(
-            GridLayout.spec(GridLayout.UNDEFINED),
+            // FILL: las casillas de una misma fila crecen hasta la altura de la más alta
+            GridLayout.spec(GridLayout.UNDEFINED, GridLayout.FILL),
             GridLayout.spec(GridLayout.UNDEFINED, 1f)
         ).apply {
             width = 0
@@ -2147,10 +2206,21 @@ class MainActivity : AppCompatActivity() {
     private fun updateCoolantGauge(t: Double?) = runOnUiThread {
         if (t == null) {
             coolantGauge.fraction = 0f
+            coolantGauge.blink = false
+            coolantGauge.ballPeriodMs = 0L
             return@runOnUiThread
         }
         coolantGauge.fraction = CoolantGauge.fraction(t)
         coolantGauge.barColor = CoolantGauge.color(t)
+        // Calentamiento: parpadeo en muy frío y un punto rojo cada vez más rápido hasta 70 °C
+        coolantGauge.blink = t <= 30
+        coolantGauge.ballPeriodMs = when {
+            t <= 30 -> 0L
+            t <= 50 -> 3000L
+            t <= 60 -> 2000L
+            t <= 70 -> 1000L
+            else -> 0L
+        }
     }
 
     /** Mueve la aguja del marco de RPM y cambia de escala (5000 → 7000) si hace falta. */
@@ -2458,20 +2528,22 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+        // En grande: amanecer y atardecer. En pequeño: cuánto falta y las horas de luz
+        fun both(r: Long, s: Long) = "🌅 ${fmt.format(Date(r))}   🌇 ${fmt.format(Date(s))}"
         when {
             now < rise -> {
-                show(KEY_SUN, fmt.format(Date(rise)), 0xFFFFC107.toInt())
-                showHint(KEY_SUN, "🌅 Amanece en ${left(rise - now)} · atardecer ${fmt.format(Date(set))}\n$daylight")
+                show(KEY_SUN, both(rise, set), 0xFFFFC107.toInt())
+                showHint(KEY_SUN, "Amanece en ${left(rise - now)}\n$daylight")
             }
             now < set -> {
-                show(KEY_SUN, fmt.format(Date(set)), 0xFFFF9800.toInt())
-                showHint(KEY_SUN, "🌇 Atardece en ${left(set - now)} · amaneció ${fmt.format(Date(rise))}\n$daylight")
+                show(KEY_SUN, both(rise, set), 0xFFFF9800.toInt())
+                showHint(KEY_SUN, "Atardece en ${left(set - now)}\n$daylight")
             }
             else -> {
-                val next = tomorrowTimes?.first
-                show(KEY_SUN, next?.let { fmt.format(Date(it)) } ?: "--", 0xFF90CAF9.toInt())
-                showHint(KEY_SUN, "🌙 " + (next?.let { "Amanece en ${left(it - now)}" } ?: "Noche") +
-                    " · anocheció ${fmt.format(Date(set))}\n$daylight")
+                // Ya ha anochecido: las horas de mañana
+                val (r2, s2) = tomorrowTimes ?: (rise to set)
+                show(KEY_SUN, both(r2, s2), 0xFF90CAF9.toInt())
+                showHint(KEY_SUN, "Mañana · amanece en ${left(r2 - now)}\n$daylight")
             }
         }
     }
@@ -4046,6 +4118,7 @@ class MainActivity : AppCompatActivity() {
         private const val LOG_UPLOAD_URL = "https://www.carballino.tv/obd/subir.php"
         private const val LOG_UPLOAD_KEY = "ca4daf463de133562d583556e4a0d795"
         const val EXTRA_BOOT = "abierta_al_encender"
+        private const val KEY_ORDER_PREFIX = "order_"
 
         /** Funciones típicas para marcar en el registro CAN con un toque. */
         private val CAN_QUICK_MARKS = listOf(
