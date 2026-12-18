@@ -63,7 +63,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8: reduce y optimiza la versión de Google Play (la de GitHub es debug y no cambia)
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 
