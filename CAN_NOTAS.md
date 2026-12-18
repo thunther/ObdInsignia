@@ -7,10 +7,10 @@ Formato del registro: `0x0501  tipo longitud bytes…` (en el código: `arg1 arg
 
 | Tipo | Ejemplo | Bytes | Estado |
 |---|---|---|---|
-| `31 08` | `31 08 60 90 09 00 00 04 03 F7` | b0 = indicadores (ver abajo) · b1 = tensión ×10 (0x90 = 14,4 V) · b2 = temp. exterior °C (con signo) · b3 bit7 = intermitente izq., bit6 = intermitente der. · b5-b7 = cuentakilómetros (0x0403F7 = 263.159 km) | ✔ comprobado (km correctos) |
-| `31 08` b0 | `10` / `20` / `30` / `50` / `60` | bit6 (0x40) **se activa al arrancar el motor** (la tensión sube de 12,5 a 14,5 V a la vez) → hipótesis: motor en marcha. bit5 (0x20) y bit4 (0x10): sin identificar (¿contacto / ACC?) | ⚠ hipótesis, falta confirmar |
-| `32 05` | `32 05 03 52 00 00 0D` | b0-b1 = RPM (0x0352 = 850) · b2-b3 = siempre 00 00 · b4 = 13-16 al ralentí y 0 al acelerar o retener → hipótesis: inyección / consumo instantáneo | ✔ RPM · ⚠ b4 hipótesis |
-| `04 01` | `04 01 90` / `04 01 10` | bit7 (0x80) = luces encendidas | ✔ comprobado |
+| `31 08` | `31 08 60 90 09 00 00 04 03 F7` | b0 = indicadores (ver abajo) · b1 = tensión ×10 (0x90 = 14,4 V) · b2 = temp. exterior °C (con signo) · b3 bit7 = intermitente izq., bit6 = intermitente der. · b5-b7 = cuentakilómetros (0x0403F7 = 263.159 km) | ✔ comprobado (km e intermitentes reconfirmados 17-12) |
+| `31 08` b0 | `10` / `20` / `30` / `50` / `60` | bit6 (0x40) se activa al arrancar el motor **y también al subir/bajar la ventanilla del conductor con el motor parado** (17-12-2026, 15 s) → no es «motor en marcha»; quizá «consumo alto / modo de alimentación RUN». bit5 (0x20) con el contacto puesto (¿ACC/contacto?), bit4 (0x10) sin identificar | ⚠ sin confirmar |
+| `32 05` | `32 05 03 52 00 00 0D` | b0-b1 = RPM (0x0352 = 850) · b2-b3 = siempre 00 00 (tampoco circulando: no es la velocidad) · b4 = 13-16 al ralentí, 0 al retener, **y con el motor parado subió 0→17→0 en 1 s** justo al quitar el freno de mano (para quitarlo hay que pisar el freno) → hipótesis: **presión / posición del pedal de freno** (al ralentí parado se suele tener el pie en el freno; al retener, no). Prueba pendiente: motor parado, pisar el freno poco a poco y soltar | ✔ RPM · ⚠ b4 hipótesis |
+| `04 01` | `04 01 90` / `04 01 10` | bit7 (0x80) = luces de **posición** encendidas (cambia ~3 s después de encenderlas). Cortas, largas, ráfaga y antiniebla no cambian nada | ✔ comprobado |
 | `22 04` / `23 04` | `22 04 00 00 00 00` | solo llegan con la marcha atrás metida (sensores de aparcamiento tras./del.; ceros = sin obstáculo) | ✔ marcha atrás |
 | `07 01`, `05 02`, `06 02`, `0A 03` | `07 01 01`, `05 02 A3 09`, `06 02 50 90`, `0A 03 58 00 04` | llegan en ráfaga al dar el contacto o cuando cambia algo (resumen de estado) | ❓ sin identificar |
 
@@ -29,8 +29,9 @@ Formato del registro: `0x0501  tipo longitud bytes…` (en el código: `arg1 arg
 - **4 intermitentes** y **luces de aparcamiento** izq./der.
 - **Climatizador**: A/C, AUTO, OFF, ventilador, recirculación, desempañado.
 - **Modos de conducción** Sport / Tour y **ESP**.
+- (17-12-2026, botones rápidos) **Cortas, ráfaga, antiniebla delantera y trasera, luz interior, cierre centralizado, freno de mano, cinturón, ventilador, temperaturas izq./der. del bizona, desempañado, luneta térmica**: ningún cambio. Solo baja la tensión por el consumo.
 
-Pendiente de probar con los botones rápidos: antiniebla, largas, ventanillas, maletero/capó, freno de mano, cinturón, temperaturas del bizona…
+Pendiente de probar: largas, puertas una a una, maletero/capó, ventanillas traseras, marcha atrás con obstáculo cerca.
 
 ## Módulos GMLAN del coche (diagnóstico)
 

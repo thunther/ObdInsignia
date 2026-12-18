@@ -70,11 +70,12 @@ $recientes = 0;
 foreach (glob(REG_DIR . "/*_$ip.txt") ?: [] as $f) if (filemtime($f) > time() - 3600) $recientes++;
 if ($recientes >= MAX_PER_HOUR) fin(429, 'Demasiados envíos, prueba en una hora');
 
-$limpio = fn($v, $n) => substr(preg_replace('/[^A-Za-z0-9._\- ]/', '', (string)$v), 0, $n);
+// Admite letras con tilde y ñ (las notas vienen en español)
+$limpio = fn($v, $n) => mb_substr(preg_replace('/[^\p{L}\p{N}._\-+−·,() ]/u', '', (string)$v), 0, $n);
 $inst = $limpio($_SERVER['HTTP_X_INSTALL'] ?? 'anon', 16) ?: 'anon';
 $ver = $limpio($_SERVER['HTTP_X_VERSION'] ?? '', 20);
 $modelo = $limpio($_SERVER['HTTP_X_MODEL'] ?? '', 60);
-$nota = $limpio($_SERVER['HTTP_X_NOTE'] ?? '', 80);
+$nota = $limpio($_SERVER['HTTP_X_NOTE'] ?? '', 300);
 
 $nombre = date('Ymd-His') . '_' . str_replace(' ', '', $inst) . '_' . bin2hex(random_bytes(3)) . "_$ip.txt";
 $cabecera = "Recibido: " . date('Y-m-d H:i:s') . "\nInstalación: $inst\nVersión app: $ver\nPantalla: $modelo\nNota: $nota\n\n";

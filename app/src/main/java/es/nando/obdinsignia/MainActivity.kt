@@ -1157,7 +1157,7 @@ class MainActivity : AppCompatActivity() {
         val packed = android.util.Base64.encodeToString(gz, android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
         fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
         val form = "k=${enc(LOG_UPLOAD_KEY)}&i=${enc(Stats.installId())}&v=${enc(BuildConfig.VERSION_NAME)}" +
-            "&m=${enc("${Build.MANUFACTURER} ${Build.MODEL}".take(60))}&n=${enc(note.take(80))}&r=${enc(packed)}"
+            "&m=${enc("${Build.MANUFACTURER} ${Build.MODEL}".take(60))}&n=${enc(note.take(300))}&r=${enc(packed)}"
         val bytes = form.toByteArray(Charsets.UTF_8)
         val conn = java.net.URL(LOG_UPLOAD_URL).openConnection() as java.net.HttpURLConnection
         conn.requestMethod = "POST"
