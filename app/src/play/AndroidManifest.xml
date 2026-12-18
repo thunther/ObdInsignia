@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Versión de Google Play: sin ubicación precisa (Play exige declararla y justificarla).
+     Para el amanecer y el atardecer basta la aproximada (red móvil / wifi).
+     La versión de GitHub la mantiene porque la pantalla del coche solo tiene GPS. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        tools:node="remove" />
+</manifest>
