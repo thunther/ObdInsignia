@@ -28,7 +28,7 @@ object Popup {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
 
     /** Muestra el aviso [seconds] segundos. Tocarlo abre la app. Devuelve false si no hay permiso. */
-    fun show(ctx: Context, icon: String, title: String, text: String, color: Int, seconds: Int = 7): Boolean {
+    fun show(ctx: Context, icon: String, title: String, text: String, color: Int, seconds: Int = 10): Boolean {
         if (!canShow(ctx)) return false
         val app = ctx.applicationContext
         main.post {
@@ -36,34 +36,38 @@ object Popup {
                 hideNow(app)
                 val d = app.resources.displayMetrics.density
                 fun dp(v: Int) = (v * d).toInt()
+                // Grande para leerlo de un vistazo desde el asiento: 85 % del ancho de la pantalla
+                val screenW = app.resources.displayMetrics.widthPixels
+                val boxW = minOf((screenW * 0.85f).toInt(), dp(900))
                 val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 val box = LinearLayout(app).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(18), dp(14), dp(22), dp(14))
+                    setPadding(dp(28), dp(24), dp(32), dp(24))
                     background = GradientDrawable().apply {
                         setColor(color)
-                        cornerRadius = dp(18).toFloat()
-                        setStroke(dp(2), 0xFFFFFFFF.toInt())
+                        cornerRadius = dp(24).toFloat()
+                        setStroke(dp(3), 0xFFFFFFFF.toInt())
                     }
                     elevation = dp(8).toFloat()
                     addView(TextView(app).apply {
                         this.text = icon
-                        textSize = 40f
-                        setPadding(0, 0, dp(14), 0)
+                        textSize = 64f
+                        setPadding(0, 0, dp(24), 0)
                     })
                     addView(LinearLayout(app).apply {
                         orientation = LinearLayout.VERTICAL
                         addView(TextView(app).apply {
                             this.text = title
-                            textSize = 20f
+                            textSize = 34f
                             typeface = Typeface.DEFAULT_BOLD
                             setTextColor(0xFFFFFFFF.toInt())
                         })
                         if (text.isNotBlank()) addView(TextView(app).apply {
                             this.text = text
-                            textSize = 15f
+                            textSize = 26f
                             setTextColor(0xFFFFFFFF.toInt())
+                            setPadding(0, dp(6), 0, 0)
                         })
                     })
                     setOnClickListener {
@@ -79,7 +83,7 @@ object Popup {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 else WindowManager.LayoutParams.TYPE_PHONE
                 val lp = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    boxW,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     type,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,

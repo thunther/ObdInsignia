@@ -37,6 +37,7 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -298,7 +299,12 @@ class MainActivity : AppCompatActivity() {
         }
         // De extremo a extremo en todas las versiones (lo pide Google Play para Android 15+);
         // el margen de las barras del sistema lo pone el listener de más abajo
-        enableEdgeToEdge()
+        // La app siempre tiene fondo negro: barras del sistema con iconos claros en modo día y noche
+        // (con el estilo automático, en modo día los iconos salían oscuros y no se veían)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
