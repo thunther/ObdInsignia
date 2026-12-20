@@ -526,7 +526,7 @@ class MainActivity : AppCompatActivity() {
             val unit = when (p.key) {
                 "rpm" -> "rpm · 0–$rpmMax"
                 "coolant" -> "°C"
-                else -> p.unit
+                else -> gaugeSpec(p.key, null)?.unit ?: p.unit
             }
             list.add(TileDef(p.key, p.label, unit, null, homeOf(p.key, SCREEN_OTHER)))
         }
@@ -2138,6 +2138,12 @@ class MainActivity : AppCompatActivity() {
                 else -> Color.WHITE
             }
             // Batería: < 12 V muy baja, < 13 V baja, > 14,5 V sobrecarga
+            // Combustible: amarillo al 20 %, rojo (reserva) al 10 %
+            "fuel" -> when {
+                v <= 10 -> COLOR_RED
+                v <= 20 -> RpmZones.YELLOW
+                else -> Color.WHITE
+            }
             KEY_VOLT -> when {
                 v < 12.0 -> COLOR_RED
                 v < 13.0 -> COLOR_ORANGE
@@ -2154,6 +2160,13 @@ class MainActivity : AppCompatActivity() {
     private fun gaugeSpec(key: String, command: String?): GaugeSpec? = when {
         key == KEY_VOLT -> GaugeSpec(9.0, 15.0, "V · 9–15") { v ->
             if (v < 11.9 || v > 14.2) RpmZones.RED else RpmZones.GREEN
+        }
+        key == "fuel" -> GaugeSpec(0.0, 100.0, "% · 0–100") { v ->             // nivel de combustible
+            when {
+                v <= 10 -> RpmZones.RED
+                v <= 20 -> RpmZones.YELLOW
+                else -> RpmZones.GREEN
+            }
         }
         command == "22303A" -> GaugeSpec(0.0, 700.0, "°C · 0–700") { v ->   // temperatura de escape
             when {
@@ -2717,6 +2730,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val v = readNumber(conn, p.command, p.calc)
                 show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
+                if (p.key == "fuel") updateGauge(p.key, null, v)
                 if (p.key == "rpm") {
                     updateRpmGauge(v)
                     rpmNow = v
@@ -4176,7 +4190,7 @@ class MainActivity : AppCompatActivity() {
         /** Datos del FAP: van a su pantalla */
         private val FAP_COMMANDS = setOf(
             "223275", "223277", "223274", "22303A", "223273", "223279", "223278", "22327A", "223276", "223047",
-            "2218E4", "2218DE", "223807", "2218E7", "22508D"
+            "2218E4", "2218DE", "223807", "2218E7", "22508D", "223035"
         )
 
         private const val KEY_CANBUS_STARTING = "canbus_starting"

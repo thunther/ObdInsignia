@@ -24,7 +24,17 @@ object StandardPids {
         StandardPid("load", "Carga motor", "%", "0104", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
         StandardPid("intake", "Aire admisión", "°C", "010F", 0, false) { b -> b.getOrNull(0)?.let { it - 40.0 } },
         // La caja CANbus de la pantalla no manda la velocidad: se lee del motor por OBD
-        StandardPid("speed", "Velocidad", "km/h", "010D", 0, false) { b -> b.getOrNull(0)?.toDouble() }
+        StandardPid("speed", "Velocidad", "km/h", "010D", 0, false) { b -> b.getOrNull(0)?.toDouble() },
+        // Comprobados en el Insignia con un registro Bluetooth de otra app (20/12/2026)
+        StandardPid("fuel", "Nivel combustible", "%", "012F", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
+        StandardPid("maf", "Caudal de aire (MAF)", "g/s", "0110", 1, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 100.0 else null },
+        StandardPid("map", "Presión colector", "kPa", "010B", 0, false) { b -> b.getOrNull(0)?.toDouble() },
+        StandardPid("baro", "Presión atmosférica", "kPa", "0133", 0, false) { b -> b.getOrNull(0)?.toDouble() },
+        StandardPid("ambient", "Temp. ambiente (motor)", "°C", "0146", 0, false) { b -> b.getOrNull(0)?.let { it - 40.0 } },
+        StandardPid("throttle", "Acelerador", "%", "0111", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
+        StandardPid("throttle_rel", "Acelerador relativo", "%", "0145", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
+        StandardPid("egr_cmd", "EGR pedida", "%", "012C", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
+        StandardPid("egr_err", "Error EGR", "%", "012D", 0, false) { b -> b.getOrNull(0)?.let { (it - 128) * 100.0 / 128.0 } }
     )
 }
 
@@ -68,7 +78,7 @@ data class CustomPid(
 object CustomPidStore {
     private const val PREFS = "obd"
     private const val KEY = "custom_pids"
-    private const val KEY_DEFAULTS = "defaults_v8"
+    private const val KEY_DEFAULTS = "defaults_v9"
 
     /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
     private val WHEEL_COMMANDS = setOf("224051", "224052", "224053", "224054")
@@ -121,7 +131,12 @@ object CustomPidStore {
         CustomPid("Vida del aceite 2", "7E0", "22119F", "A", "%"),
         CustomPid("Turbo real (GM)", "7E0", "2220E3", "(A*256+B)/100", "kPa"),
         CustomPid("Turbo pedido (GM)", "7E0", "22328A", "(A*256+B)/100", "kPa"),
-        CustomPid("Vida filtro aire", "7E0", "2236A7", "A", "%")
+        CustomPid("Vida filtro aire", "7E0", "2236A7", "A", "%"),
+
+        // Vistos en un registro Bluetooth de OBD Arturo en el Insignia (20/12/2026)
+        CustomPid("Presión rail gasóleo", "7E0", "220023", "(A*256+B)/10", "bar"),   // 10 bar parado, ~300-370 al ralentí
+        CustomPid("Sensor presión dif. FAP", "7E0", "223035", "A*5/255", "V"),       // 0,39 V al ralentí
+        CustomPid("EGR (GM)", "7E0", "221152", "A*100/255", "%")                    // escala sin confirmar (0 en frío)
     )
 
     fun load(ctx: Context): List<CustomPid> {
