@@ -247,7 +247,7 @@ class MainActivity : AppCompatActivity() {
     /** Consola y escáner desbloqueados hasta cerrar la app */
     private var advancedUnlocked = false
 
-    // Sección "Candidatos" (con contraseña): datos del escáner por identificar
+    // Sección «Valores detectados» (antes «Candidatos», ya sin contraseña): datos del escáner por identificar
     @Volatile private var candidates: List<CustomPid> = emptyList()
     @Volatile private var showCandidates = false
     private val candidateValues = HashMap<String, Double>()
@@ -365,7 +365,7 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_VEHICLE, 3, "Ajustes del vehículo")
                 menu.add(0, MENU_VIN, 3, "Datos del vehículo (VIN)")
                 menu.add(0, MENU_IMPORT, 5, "Importar / exportar PIDs")
-                menu.add(0, MENU_CANDIDATES, 5, "Candidatos (avanzado)")
+                menu.add(0, MENU_CANDIDATES, 5, "Valores detectados (ayúdame a identificarlos)")
                 if (Stats.available) menu.add(0, MENU_STATS, 8,
                     "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
                 menu.add(0, MENU_CAN_LOG, 10, if (canbusRunning) "Registro CAN: ayúdame a mejorar la app" else "Registro CAN (modo prueba)")
@@ -381,7 +381,7 @@ class MainActivity : AppCompatActivity() {
                     when (item.itemId) {
                         MENU_CONSOLE -> withPassword { showConsole() }
                         MENU_ADD_PID -> showAddPidDialog()
-                        MENU_SCANNER -> withPassword { showScanner() }
+                        MENU_SCANNER -> showScanner()   // sin contraseña: así cualquiera puede buscar valores detectados
                         MENU_VEHICLE -> showVehicleSettings()
                         MENU_VIN -> showVehicleInfo()
                         MENU_IMPORT -> showImportExport()
@@ -391,9 +391,13 @@ class MainActivity : AppCompatActivity() {
                             if (on) Stats.track("app_iniciada")
                             toast(if (on) "Estadísticas anónimas activadas. ¡Gracias!" else "Estadísticas anónimas desactivadas")
                         }
-                        MENU_CANDIDATES -> withPassword {
+                        MENU_CANDIDATES -> {   // sin contraseña: cualquiera puede ayudar a identificarlos
                             showCandidates = true
                             selectScreen(SCREEN_CAND)
+                            if (!prefs.getBoolean(KEY_DETECTED_INFO, false)) {
+                                prefs.edit().putBoolean(KEY_DETECTED_INFO, true).apply()
+                                showDetectedInfo()
+                            }
                         }
                         MENU_CAN_LOG -> showCanLog()   // sin contraseña: cualquiera puede ayudar enviando registros
                         MENU_OBD_PAUSE -> {
@@ -493,13 +497,15 @@ class MainActivity : AppCompatActivity() {
         if (currentScreen != SCREEN_CAND) {
             addTilesFor(currentScreen)
         } else {
-            addFullWidthButton("Cerrar candidatos ✕") {
+            addFullWidthButton("ℹ️ ¿Qué es esto?") { showDetectedInfo() }
+            addFullWidthButton("📤 Enviar al desarrollador") { sendDetectedValues() }
+            addFullWidthButton("Cerrar valores detectados ✕") {
                 showCandidates = false
                 selectScreen(SCREEN_MAIN)
             }
             for (c in candidates) {
                 val detail = "${c.command} · ${c.formula}" + if (c.unit.isNotBlank()) " · ${c.unit}" else ""
-                addTile(CandidateStore.key(c), c.name, detail, c) { showCandidateMenu(c) }
+                addTile(CandidateStore.key(c), detectedName(c), detail, c) { showCandidateMenu(c) }
             }
         }
     }
@@ -548,8 +554,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             // Orden elegido por el usuario (las nuevas, al final)
             val saved = prefs.getString(KEY_ORDER_PREFIX + screen, null)?.split("\n").orEmpty()
-            allTiles().filter { it.home == screen }
-                .sortedBy { t -> saved.indexOf(t.key).let { if (it < 0) Int.MAX_VALUE else it } }
+            keepPairsTogether(allTiles().filter { it.home == screen }
+                .sortedBy { t -> saved.indexOf(t.key).let { if (it < 0) Int.MAX_VALUE else it } })
         }
         currentOrder = tilesHere.map { it.key }
         if (reorderMode) addFullWidthButton("✓ Listo · mantén pulsada una casilla y arrástrala a su sitio") {
@@ -559,7 +565,8 @@ class MainActivity : AppCompatActivity() {
         // Aviso de la novedad al principio de la Principal, hasta que se pulse
         if (screen == SCREEN_MAIN && !prefs.getBoolean(KEY_TIRE_PROMO, false) && !tire.enabled) addTirePromo()
         for (t in tilesHere) {
-            if (t.key == KEY_WHEELS) addWheelsBlock() else addTile(t.key, t.label, t.unit, t.custom)
+            if (t.key == KEY_WHEELS) addWheelsBlock()
+            else addTile(t.key, t.label, t.unit, t.custom, listRow = screen in LIST_SCREENS)
         }
         if (screen == SCREEN_ABS) addTirePanel() else tireStatusView = null
         if (tilesHere.isEmpty()) {
@@ -568,6 +575,19 @@ class MainActivity : AppCompatActivity() {
                 else "No hay datos en esta pantalla."
             )
         }
+    }
+
+    /** Datos que se comparan entre sí van siempre seguidos (p. ej. presión del rail real y pedida). */
+    private fun keepPairsTogether(list: List<TileDef>): List<TileDef> {
+        val out = list.toMutableList()
+        for ((first, second) in TILE_PAIRS) {
+            val a = out.indexOfFirst { it.custom?.command == first }
+            val b = out.indexOfFirst { it.custom?.command == second }
+            if (a < 0 || b < 0 || b == a + 1) continue
+            val moved = out.removeAt(b)
+            out.add(out.indexOfFirst { it.custom?.command == first } + 1, moved)
+        }
+        return out
     }
 
     /** Fila de pestañas para cambiar de pantalla. */
@@ -1107,18 +1127,38 @@ class MainActivity : AppCompatActivity() {
             })
             addView(text)
         }
+        // Ventana casi a pantalla completa: la lista ocupa todo el alto y los botones van fijos abajo
+        // en una sola fila (con los botones del diálogo apilados quedaba una franja diminuta para desplazar)
         val scroll = ScrollView(this).apply { addView(content) }
+        val shareBtn = Button(this).apply { setText("Compartir"); isAllCaps = false }
+        val sendBtn = Button(this).apply { setText("Enviar al desarrollador"); isAllCaps = false }
+        val closeBtn = Button(this).apply { setText("Cerrar"); isAllCaps = false }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(makeText("Registro CAN: ayúdame a mejorar la app", 18f, Color.WHITE).apply {
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.START
+                setPadding(dp(16), dp(14), dp(16), dp(6))
+            })
+            addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(8), dp(4), dp(8), dp(8))
+                addView(shareBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(sendBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f))
+                addView(closeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            })
+        }
         var refresh: Job? = null
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Registro CAN: ayúdame a mejorar la app")
-            .setView(scroll)
-            .setPositiveButton("Compartir", null)
-            .setNeutralButton("Enviar al desarrollador", null)
-            .setNegativeButton("Cerrar", null)
+            .setView(root)
             .setOnDismissListener { refresh?.cancel() }
             .create()
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val dm = resources.displayMetrics
+            dialog.window?.setLayout((dm.widthPixels * 0.96f).toInt(), (dm.heightPixels * 0.9f).toInt())
+            closeBtn.setOnClickListener { dialog.dismiss() }
+            shareBtn.setOnClickListener {
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_SUBJECT, "nando_OBD2 · registro CAN")
@@ -1130,7 +1170,7 @@ class MainActivity : AppCompatActivity() {
                     toast("No hay ninguna app para compartir")
                 }
             }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { button ->
+            sendBtn.setOnClickListener { button ->
                 button.isEnabled = false
                 val log = if (testMode)
                     "REGISTRO DE PRUEBA (sin caja CANbus)\nDispositivo: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n\n" +
@@ -1198,7 +1238,92 @@ class MainActivity : AppCompatActivity() {
         "No se pudo enviar: sin conexión a Internet"
     }
 
-    // ---------------------------------------------------------------- Candidatos
+    // ---------------------------------------------------------------- Valores detectados (antes «Candidatos»)
+
+    /** Los que aún no tienen nombre se guardan como «Candidato» (compatibilidad) y se muestran así. */
+    private fun detectedName(c: CustomPid) = if (c.name == "Candidato") "Sin identificar" else c.name
+
+    private fun showDetectedInfo() {
+        AlertDialog.Builder(this)
+            .setTitle("🔍 Valores detectados")
+            .setMessage(
+                "Son datos que el escáner encontró en la centralita de tu coche pero que todavía no sabemos qué miden.\n\n" +
+                    "Cómo ayudar:\n" +
+                    "1. Mira cómo cambia cada casilla mientras haces algo en el coche: arrancar, pisar el freno, " +
+                    "encender las luces, poner el aire…\n" +
+                    "2. Si ves que una cambia justo con algo, tócala y elige «Ponerle nombre» (por ejemplo «Pedal de freno»).\n" +
+                    "3. Pulsa «📤 Enviar al desarrollador». Me llegan los nombres que pusiste, con la marca, el modelo y el año del coche, " +
+                    "para añadirlos a la app y que funcionen en más coches.\n\n" +
+                    "No se envía nada personal: ni el número de bastidor completo ni la ubicación."
+            )
+            .setPositiveButton("Entendido", null)
+            .show()
+    }
+
+    /** Envía al servidor los valores detectados con el nombre que les puso el usuario, el coche y su año. */
+    private fun sendDetectedValues() {
+        if (candidates.isEmpty()) {
+            toast("No hay valores detectados. Búscalos con el escáner de PIDs.")
+            return
+        }
+        val address = prefs.getString("last_device", null)
+        val vin = address?.let { prefs.getString(KEY_VIN_PREFIX + it, null) }?.takeIf { it.isNotEmpty() }
+        val info = vin?.let { Vin.decode(it) }
+        val car = EditText(this).apply {
+            hint = "Coche (ej. Opel Insignia 2.0 CDTI)"
+            isSingleLine = true
+            setText(prefs.getString(KEY_DETECTED_CAR, null) ?: info?.make?.takeIf { it != "Desconocido" }.orEmpty())
+        }
+        val year = EditText(this).apply {
+            hint = "Año del coche (ej. 2010)"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(prefs.getString(KEY_DETECTED_YEAR, null) ?: info?.modelYear?.toString().orEmpty())
+        }
+        val named = candidates.count { it.name != "Candidato" }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(makeText("Se enviarán ${candidates.size} valores ($named con nombre). Indica el coche para saber en cuáles funcionan:", 14f, 0xFFDDDDDD.toInt()).apply {
+                gravity = Gravity.START
+            })
+            addView(car)
+            addView(year)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("📤 Enviar valores detectados")
+            .setView(box)
+            .setPositiveButton("Enviar") { _, _ ->
+                val carText = car.text.toString().trim().take(60)
+                val yearText = year.text.toString().trim().take(4)
+                prefs.edit().putString(KEY_DETECTED_CAR, carText).putString(KEY_DETECTED_YEAR, yearText).apply()
+                val log = buildString {
+                    append("VALORES DETECTADOS\n")
+                    append("Coche: ").append(carText.ifEmpty { "?" }).append(" · Año: ").append(yearText.ifEmpty { "?" }).append('\n')
+                    info?.let {
+                        // Nunca el bastidor completo: solo fabricante, código de modelo (4-8) y año
+                        append("VIN (sin número de serie): ").append(it.vin.take(8)).append(" · ").append(it.make)
+                            .append(" · año ").append(it.modelYear ?: "?").append('\n')
+                    }
+                    append("Dispositivo: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n\n")
+                    append("Nombre | cabecera | comando | fórmula | unidad | valor actual\n")
+                    for (c in candidates) {
+                        val now = synchronized(candidateValues) { candidateValues[CandidateStore.key(c)] }
+                        append(detectedName(c)).append(" | ").append(c.header).append(" | ").append(c.command)
+                            .append(" | ").append(c.formula).append(" | ").append(c.unit.ifEmpty { "-" })
+                            .append(" | ").append(now?.let { fmtAuto(it) } ?: "-").append('\n')
+                    }
+                }
+                val note = "Valores detectados · $carText $yearText".trim()
+                lifecycleScope.launch {
+                    val result = withContext(Dispatchers.IO) { uploadCanLog(log, note) }
+                    toast(result)
+                    Stats.track("valores_detectados_enviados", mapOf("con_nombre" to named))
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
 
     private fun saveCandidates(list: List<CustomPid>) {
         candidates = list
@@ -1216,15 +1341,15 @@ class MainActivity : AppCompatActivity() {
         val options = mutableListOf("Ponerle nombre", "Pasar a mis PIDs")
         val bit = CandidateStore.bitOf(c)
         if (bit != null) options.add("Usar para el testigo de PRESIÓN DE ACEITE")
-        options.add("Quitar de candidatos")
+        options.add("Quitar de valores detectados")
         AlertDialog.Builder(this)
-            .setTitle("${c.name} · ${c.command} ${c.formula}")
+            .setTitle("${detectedName(c)} · ${c.command} ${c.formula}")
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
                     "Ponerle nombre" -> editCandidate(c, moveToPids = false)
                     "Pasar a mis PIDs" -> editCandidate(c, moveToPids = true)
                     "Usar para el testigo de PRESIÓN DE ACEITE" -> if (bit != null) useCandidateForOil(c, bit)
-                    "Quitar de candidatos" -> saveCandidates(candidates - c)
+                    "Quitar de valores detectados" -> saveCandidates(candidates - c)
                 }
             }
             .show()
@@ -1362,6 +1487,7 @@ class MainActivity : AppCompatActivity() {
     /** Sección de fábrica de cada PID personalizado. */
     private fun customHome(c: CustomPid): String = when {
         c.command in FAP_COMMANDS -> SCREEN_FAP
+        c.command in ENGINE_COMMANDS && c.header == "7E0" -> SCREEN_ENGINE
         c.header == "241" -> SCREEN_BAT
         c.header == "243" -> SCREEN_ABS
         else -> SCREEN_OTHER
@@ -1497,9 +1623,11 @@ class MainActivity : AppCompatActivity() {
         label: String,
         unit: String,
         custom: CustomPid?,
-        onLongPress: (() -> Unit)? = null
+        listRow: Boolean = false,
+        onLongPress: (() -> Unit)? = null   // último: así se puede pasar como lambda final
     ) {
         val tile = Tile(label, unit, values[key] ?: "--", custom != null)
+        if (listRow) tile.asListRow()
         tile.valueView.setTextColor(colors[key] ?: Color.WHITE)
         if (key == "car_temp") tile.largeWithUnitBeside()
         if (key == "coolant") tile.unitBeside()   // refrigerante: unidad a la derecha y consejos más grandes
@@ -1522,6 +1650,19 @@ class MainActivity : AppCompatActivity() {
             height = ViewGroup.LayoutParams.WRAP_CONTENT
             val m = dp(6)
             setMargins(m, m, m, m)
+        }
+        if (listRow) {
+            // Fila de lista: ocupa todo el ancho y sin relojes
+            grid.addView(tile.root, GridLayout.LayoutParams(
+                GridLayout.spec(GridLayout.UNDEFINED),
+                GridLayout.spec(GridLayout.UNDEFINED, grid.columnCount, 1f)
+            ).apply {
+                width = 0
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+                setMargins(dp(6), 0, dp(6), 0)
+            })
+            tiles[key] = tile
+            return
         }
         if (key == "rpm") {
             tile.root.foreground = rpmGauge
@@ -1617,6 +1758,40 @@ class MainActivity : AppCompatActivity() {
             addView(hintView)
         }
         private val unitView get() = root.getChildAt(2) as TextView
+
+        /** Formato lista: nombre a la izquierda, valor y unidad a la derecha, con una raya debajo. */
+        fun asListRow() {
+            // Como una tabla: sin recuadro, fila baja y una raya fina azul debajo
+            root.orientation = LinearLayout.HORIZONTAL
+            root.gravity = Gravity.CENTER_VERTICAL
+            root.minimumHeight = 0
+            root.background = android.graphics.drawable.InsetDrawable(
+                GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(1), 0xFF1E88E5.toInt())
+                }, -dp(2), -dp(2), -dp(2), 0
+            )
+            // El margen interior va DESPUÉS del fondo: el fondo lo cambiaba y cortaba la primera letra
+            root.setPadding(dp(14), dp(4), dp(10), dp(4))
+            (root.getChildAt(0) as TextView).apply {
+                textSize = 16f
+                setTextColor(0xFF64B5F6.toInt())
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            // Valor y unidad solo con el ancho que necesitan (heredaban «todo el ancho» y tapaban el título)
+            valueView.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            unitView.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            valueView.textSize = 20f
+            valueView.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            unitView.apply {
+                textSize = 13f
+                setPadding(dp(4), 0, 0, 0)
+                minWidth = dp(40)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            }
+            hintView.visibility = View.GONE
+        }
 
         var bigText = false
             private set
@@ -3487,12 +3662,12 @@ class MainActivity : AppCompatActivity() {
                 results.addView(makeText("Ningún dato cambió en un solo bit. Prueba con otros rangos o comparte los resultados.", 14f, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.START })
                 return
             }
-            results.addView(makeText("Candidatos (toca para usar):", 15f, 0xFFFF9800.toInt()).apply {
+            results.addView(makeText("Valores encontrados (toca para usar):", 15f, 0xFFFF9800.toInt()).apply {
                 gravity = Gravity.START
                 setPadding(0, dp(8), 0, dp(4))
             })
             results.addView(Button(this).apply {
-                text = "Añadir todos a Candidatos"
+                text = "Añadir todos a Valores detectados"
                 setOnClickListener {
                     var added = 0
                     for (cand in list.take(30)) {
@@ -3502,7 +3677,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         if (addToCandidates(pid)) added++
                     }
-                    toast("Añadidos $added a Candidatos")
+                    toast("Añadidos $added a Valores detectados")
                 }
             })
             for (c in list.take(30)) {
@@ -3623,7 +3798,7 @@ class MainActivity : AppCompatActivity() {
         val cmd = PidScanner.command(c.did)
         AlertDialog.Builder(this)
             .setTitle(cmd)
-            .setItems(arrayOf("Usar para el testigo de PRESIÓN DE ACEITE", "Añadir como PID personalizado", "Añadir a Candidatos")) { _, which ->
+            .setItems(arrayOf("Usar para el testigo de PRESIÓN DE ACEITE", "Añadir como PID personalizado", "Añadir a Valores detectados")) { _, which ->
                 when (which) {
                     0 -> {
                         val src = c.toLampSource()
@@ -3652,7 +3827,7 @@ class MainActivity : AppCompatActivity() {
                             "Candidato", "7E0", cmd,
                             "{${'A' + c.byteIndex}:${Integer.numberOfTrailingZeros(c.mask)}}", ""
                         )
-                        toast(if (addToCandidates(cand)) "Añadido a Candidatos" else "Ya estaba en Candidatos")
+                        toast(if (addToCandidates(cand)) "Añadido a Valores detectados" else "Ya estaba en Valores detectados")
                     }
                 }
             }
@@ -4130,6 +4305,9 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_OBD_PAUSE = 15
         private const val MENU_VIN = 16
         private const val KEY_VIN_PREFIX = "vin_"
+        private const val KEY_DETECTED_INFO = "detected_info_shown"
+        private const val KEY_DETECTED_CAR = "detected_car"
+        private const val KEY_DETECTED_YEAR = "detected_year"
         private const val KEY_BG_WATCH = "background_watch"
         private const val MENU_STATS = 13
 
@@ -4168,15 +4346,28 @@ class MainActivity : AppCompatActivity() {
         private const val SCREEN_BAT = "bat"
         private const val SCREEN_ABS = "abs"
         private const val SCREEN_OTHER = "other"
+        private const val SCREEN_ENGINE = "engine"
         private const val SCREEN_CAND = "cand"
-        private val SCREENS = listOf(SCREEN_MAIN, SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_OTHER)
+        private val SCREENS = listOf(SCREEN_MAIN, SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
         private val SCREEN_NAMES = mapOf(
             SCREEN_MAIN to "Principal", SCREEN_FAP to "FAP", SCREEN_BAT to "Batería", SCREEN_ABS to "Frenos",
-            SCREEN_OTHER to "Otros", SCREEN_CAND to "Candidatos"
+            SCREEN_ENGINE to "Motor", SCREEN_OTHER to "Otros", SCREEN_CAND to "Detectados"
         )
 
         /** Secciones de origen de las casillas (la principal es solo una vista de las marcadas) */
-        private val SECTIONS = listOf(SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_OTHER)
+        private val SECTIONS = listOf(SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
+
+        /** Parejas que se muestran siempre juntas (la segunda justo después de la primera) */
+        private val TILE_PAIRS = listOf("220023" to "22308A")   // presión del rail: real y pedida
+
+        /** Pantallas que se ven como lista (nombre a la izquierda, valor a la derecha): caben muchos datos */
+        private val LIST_SCREENS = setOf(SCREEN_ENGINE)
+
+        /** Inyección, aire acondicionado y sensores del motor: pantalla «Motor» (en lista) */
+        private val ENGINE_COMMANDS = setOf(
+            "220023", "22308A", "223218", "2232B2", "2232B3", "2232B4", "2232B5", "222006", "223209",
+            "221123", "221122", "221564", "221144", "221152"
+        )
 
         private const val KEY_PINNED = "pinned_main"
         private const val KEY_WHEELS = "block_wheels"

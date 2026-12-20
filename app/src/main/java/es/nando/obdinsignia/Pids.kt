@@ -78,7 +78,7 @@ data class CustomPid(
 object CustomPidStore {
     private const val PREFS = "obd"
     private const val KEY = "custom_pids"
-    private const val KEY_DEFAULTS = "defaults_v9"
+    private const val KEY_DEFAULTS = "defaults_v10"
 
     /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
     private val WHEEL_COMMANDS = setOf("224051", "224052", "224053", "224054")
@@ -136,7 +136,21 @@ object CustomPidStore {
         // Vistos en un registro Bluetooth de OBD Arturo en el Insignia (20/12/2026)
         CustomPid("Presión rail gasóleo", "7E0", "220023", "(A*256+B)/10", "bar"),   // 10 bar parado, ~300-370 al ralentí
         CustomPid("Sensor presión dif. FAP", "7E0", "223035", "A*5/255", "V"),       // 0,39 V al ralentí
-        CustomPid("EGR (GM)", "7E0", "221152", "A*100/255", "%")                    // escala sin confirmar (0 en frío)
+        CustomPid("EGR (GM)", "7E0", "221152", "A*100/255", "%"),                   // confirmado con OPL Monitor (0-3 % al ralentí)
+
+        // Vistos en un registro Bluetooth de OPL Monitor en el Insignia (21/12/2026), comprobados con sus capturas
+        CustomPid("Temp. combustible", "7E0", "223218", "A-40", "°C"),
+        CustomPid("Presión rail pedida", "7E0", "22308A", "(A*256+B)/10", "bar"),
+        CustomPid("Corrección inyector 1", "7E0", "2232B2", "SIGNED(A)/10", "mm³"),
+        CustomPid("Corrección inyector 2", "7E0", "2232B3", "SIGNED(A)/10", "mm³"),
+        CustomPid("Corrección inyector 3", "7E0", "2232B4", "SIGNED(A)/10", "mm³"),
+        CustomPid("Corrección inyector 4", "7E0", "2232B5", "SIGNED(A)/10", "mm³"),
+        CustomPid("Temp. admisión 2", "7E0", "222006", "A-40", "°C"),
+        CustomPid("Tensión sensor refrigerante", "7E0", "223209", "A*5/255", "V"),
+        CustomPid("Aire acondicionado", "7E0", "221123", "{A:4}", ""),
+        CustomPid("Electroventilador", "7E0", "221122", "{A:7}", ""),
+        CustomPid("Presión A/C", "7E0", "221564", "A*14", "kPa"),
+        CustomPid("Tensión sensor presión A/C", "7E0", "221144", "A*5/255", "V")
     )
 
     fun load(ctx: Context): List<CustomPid> {
