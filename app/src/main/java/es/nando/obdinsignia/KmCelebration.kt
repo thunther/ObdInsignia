@@ -19,7 +19,7 @@ object KmCelebration {
     )
 
     fun message(km: Long): String {
-        val text = String.format(java.util.Locale("es", "ES"), "%,d", km)
+        val text = String.format(java.util.Locale.forLanguageTag("es-ES"), "%,d", km)
         return messages.random().replace("%s", text)
     }
 

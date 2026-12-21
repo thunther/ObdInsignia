@@ -534,7 +534,7 @@ class MainActivity : AppCompatActivity() {
                 "coolant" -> "°C"
                 else -> gaugeSpec(p.key, null)?.unit ?: p.unit
             }
-            list.add(TileDef(p.key, p.label, unit, null, homeOf(p.key, SCREEN_OTHER)))
+            list.add(TileDef(p.key, p.label, unit, null, homeOf(p.key, stdHome(p.key))))
         }
         list.add(TileDef(KEY_VOLT, "Batería", "V · 9–15", null, homeOf(KEY_VOLT, SCREEN_BAT)))
         list.add(TileDef(KEY_BOOST, "Turbo", "bar", null, homeOf(KEY_BOOST, SCREEN_OTHER)))
@@ -899,7 +899,7 @@ class MainActivity : AppCompatActivity() {
         show("car_temp", f(d.ambientTemp, 1), d.ambientTemp?.let { outsideColor(it.toDouble()) } ?: Color.WHITE)
         updateOutsideTemp(d.ambientTemp?.toDouble())
         show("car_fuel", f(d.fuel, 0))
-        show("car_km", d.totalKm?.let { String.format(Locale("es", "ES"), "%,.0f", it) } ?: "--")
+        show("car_km", d.totalKm?.let { String.format(Locale.forLanguageTag("es-ES"), "%,.0f", it) } ?: "--")
         show("car_speed", d.speed?.toString() ?: "--")
         show("car_cons", f(d.instantConsumption, 1))
         show("car_avg", f(d.avgConsumption, 1))
@@ -1127,7 +1127,7 @@ class MainActivity : AppCompatActivity() {
             })
             addView(text)
         }
-        // Ventana casi a pantalla completa: la lista ocupa todo el alto y los botones van fijos abajo
+        // Ventana casi a pantalla completa: la lista ocupa el alto entero y los botones van fijos abajo
         // en una sola fila (con los botones del diálogo apilados quedaba una franja diminuta para desplazar)
         val scroll = ScrollView(this).apply { addView(content) }
         val shareBtn = Button(this).apply { setText("Compartir"); isAllCaps = false }
@@ -1485,6 +1485,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Sección de fábrica de cada PID personalizado. */
+    /** Sección de origen de los PID estándar: los del par y similares van a «Motor» (lista). */
+    private fun stdHome(key: String) = if (key in ENGINE_STD_KEYS) SCREEN_ENGINE else SCREEN_OTHER
+
     private fun customHome(c: CustomPid): String = when {
         c.command in FAP_COMMANDS -> SCREEN_FAP
         c.command in ENGINE_COMMANDS && c.header == "7E0" -> SCREEN_ENGINE
@@ -1652,7 +1655,7 @@ class MainActivity : AppCompatActivity() {
             setMargins(m, m, m, m)
         }
         if (listRow) {
-            // Fila de lista: ocupa todo el ancho y sin relojes
+            // Fila de lista: ocupa el ancho entero y sin relojes
             grid.addView(tile.root, GridLayout.LayoutParams(
                 GridLayout.spec(GridLayout.UNDEFINED),
                 GridLayout.spec(GridLayout.UNDEFINED, grid.columnCount, 1f)
@@ -1779,7 +1782,7 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            // Valor y unidad solo con el ancho que necesitan (heredaban «todo el ancho» y tapaban el título)
+            // Valor y unidad solo con el ancho que necesitan (heredaban el ancho entero y tapaban el título)
             valueView.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             unitView.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             valueView.textSize = 20f
@@ -1804,7 +1807,7 @@ class MainActivity : AppCompatActivity() {
         /** Unidad a la derecha del valor, sin agrandar nada. */
         fun unitBeside() {
             bigAdvice = true
-            normalValueSize = valueView.textSize / resources.displayMetrics.scaledDensity
+            normalValueSize = valueView.textSize / (resources.displayMetrics.density * resources.configuration.fontScale)
             moveUnitBeside(unitView)
         }
 
@@ -2257,7 +2260,7 @@ class MainActivity : AppCompatActivity() {
         if (milestone == saved) return
         prefs.edit().putLong(KEY_KM_MILESTONE, milestone).apply()
         val reached = milestone * KM_MILESTONE
-        val text = String.format(Locale("es", "ES"), "%,d", reached)
+        val text = String.format(Locale.forLanguageTag("es-ES"), "%,d", reached)
         val msg = KmCelebration.message(reached)
         Stats.track("km_hito", mapOf("km" to reached))
         KmCelebration.playLevelUp()
@@ -2852,8 +2855,9 @@ class MainActivity : AppCompatActivity() {
             .setMessage(text)
             .setPositiveButton("OK", null)
             .apply {
-                if (vin != null && address != null) setNeutralButton("Volver a leer") { _, _ ->
-                    prefs.edit().remove(KEY_VIN_PREFIX + address).apply()
+                // Si hay VIN guardado es que hay dirección del adaptador
+                if (vin != null) setNeutralButton("Volver a leer") { _, _ ->
+                    prefs.edit().remove(KEY_VIN_PREFIX + address.orEmpty()).apply()
                     toast("Se leerá en la próxima conexión")
                 }
             }
@@ -2897,7 +2901,7 @@ class MainActivity : AppCompatActivity() {
             var coolantNow: Double? = null
             var rpmNow: Double? = null
             for (p in StandardPids.ALL) {
-                if (!isVisible(p.key, SCREEN_OTHER)) continue
+                if (!isVisible(p.key, stdHome(p.key))) continue
                 if (p.key == "rpm" && carRpmFresh()) {
                     // Las RPM ya llegan de la caja CANbus de la pantalla: no hace falta pedirlas al OBD
                     rpmNow = car.rpm?.toDouble()
@@ -4356,6 +4360,9 @@ class MainActivity : AppCompatActivity() {
 
         /** Secciones de origen de las casillas (la principal es solo una vista de las marcadas) */
         private val SECTIONS = listOf(SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
+
+        /** PID estándar que van en la pantalla «Motor» */
+        private val ENGINE_STD_KEYS = setOf("torque", "torque_dem", "torque_ref", "cact", "run_time", "dist_dtc", "ecu_volt")
 
         /** Parejas que se muestran siempre juntas (la segunda justo después de la primera) */
         private val TILE_PAIRS = listOf("220023" to "22308A")   // presión del rail: real y pedida

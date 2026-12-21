@@ -34,7 +34,15 @@ object StandardPids {
         StandardPid("throttle", "Acelerador", "%", "0111", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
         StandardPid("throttle_rel", "Acelerador relativo", "%", "0145", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
         StandardPid("egr_cmd", "EGR pedida", "%", "012C", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
-        StandardPid("egr_err", "Error EGR", "%", "012D", 0, false) { b -> b.getOrNull(0)?.let { (it - 128) * 100.0 / 128.0 } }
+        StandardPid("egr_err", "Error EGR", "%", "012D", 0, false) { b -> b.getOrNull(0)?.let { (it - 128) * 100.0 / 128.0 } },
+        // Vistos con Torque en el Insignia (21/12/2026), comprobados con sus capturas
+        StandardPid("torque", "Par motor real", "%", "0162", 0, false) { b -> b.getOrNull(0)?.let { it - 125.0 } },
+        StandardPid("torque_dem", "Par pedido", "%", "0161", 0, false) { b -> b.getOrNull(0)?.let { it - 125.0 } },
+        StandardPid("torque_ref", "Par máximo del motor", "Nm", "0163", 0, false) { b -> if (b.size >= 2) b[0] * 256.0 + b[1] else null },
+        StandardPid("cact", "Temp. intercooler", "°C", "0177", 0, false) { b -> b.getOrNull(1)?.let { it - 40.0 } },
+        StandardPid("run_time", "Tiempo desde arranque", "min", "011F", 0, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 60.0 else null },
+        StandardPid("dist_dtc", "Km desde borrado de códigos", "km", "0131", 0, false) { b -> if (b.size >= 2) b[0] * 256.0 + b[1] else null },
+        StandardPid("ecu_volt", "Tensión centralita", "V", "0142", 2, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 1000.0 else null }
     )
 }
 

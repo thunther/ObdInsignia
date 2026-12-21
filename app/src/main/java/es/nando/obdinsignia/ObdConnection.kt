@@ -87,7 +87,7 @@ class ObdConnection(private val device: BluetoothDevice) {
             // Módulos GMLAN (cabecera 24x): la respuesta llega por 64x, hay que decirle al adaptador que la escuche
             val gm = Regex("24[0-9A-F]").matches(header)
             val wasGm = currentHeader?.let { Regex("24[0-9A-F]").matches(it) } ?: true
-            if (gm) send("ATCRA6" + header.substring(1)) else if (wasGm) send("ATCRA")
+            if (gm) send("ATCRA6" + header.substring(1)) else if (wasGm) clearRxFilter()
             currentHeader = header
         }
     }
@@ -125,11 +125,49 @@ class ObdConnection(private val device: BluetoothDevice) {
         try { send(cmd) } catch (ignored: ObdTimeoutException) { }
     }
 
+    /**
+     * Filtro de recepción con comodines X (ATCRA 6XX). Si el adaptador no entiende los comodines,
+     * se hace lo mismo con filtro y máscara (ATCF/ATCM, de la v1.0).
+     */
+    @Synchronized
+    private fun setRxFilter(pattern: String) {
+        val r = try { send("ATCRA$pattern") } catch (e: ObdTimeoutException) { "?" }
+        if (!r.contains("?") || 'X' !in pattern) return
+        val filter = pattern.replace('X', '0')
+        val mask = pattern.mapIndexed { i, c -> if (c == 'X') '0' else if (i == 0) '7' else 'F' }.joinToString("")
+        sendQuiet("ATCF$filter")
+        sendQuiet("ATCM$mask")
+        clearFilterCmd = clearFilterCmd ?: listOf("ATCM000", "ATCF000")
+    }
+
+    /** Cómo quita este adaptador el filtro de recepción (se averigua la primera vez). */
+    private var clearFilterCmd: List<String>? = null
+
+    /**
+     * Vuelve a escuchar todas las respuestas tras haber filtrado una dirección (ATCRA xxx).
+     * Muchos ELM327 chinos («v1.5») no entienden «ATCRA» sin dirección y contestan «?»: el filtro
+     * se quedaba puesto (p. ej. en el ABS) y a partir de ahí todo daba NO DATA. Se prueba ATCRA,
+     * luego ATAR y, si no, máscara y filtro a cero (ATCM000 + ATCF000, que existen desde la v1.0).
+     */
+    @Synchronized
+    private fun clearRxFilter() {
+        clearFilterCmd?.let { cmds -> cmds.forEach { sendQuiet(it) }; return }
+        for (option in listOf(listOf("ATCRA"), listOf("ATAR"), listOf("ATCM000", "ATCF000"))) {
+            val ok = option.all { cmd ->
+                try { !send(cmd).contains("?") } catch (e: ObdTimeoutException) { false }
+            }
+            if (ok) {
+                clearFilterCmd = option
+                return
+            }
+        }
+    }
+
     /** Deja el adaptador como estaba para las lecturas normales. */
     @Synchronized
     fun restoreDefaults() {
         sendQuiet("ATCAF1")
-        sendQuiet("ATCRA")
+        clearRxFilter()
         sendQuiet("ATH0")
         sendQuiet("ATST32")
         sendQuiet("ATAT1")
@@ -159,7 +197,7 @@ class ObdConnection(private val device: BluetoothDevice) {
         try {
             send("ATCAF0")                                  // tramas en bruto: hay que poner el byte de longitud
             send(String.format("ATSH%03X", requestId))
-            send("ATCRAX$low")                              // acepta 0x5xx (códigos) y 0x6xx/0x7xx (respuestas)
+            setRxFilter("X$low")                              // acepta 0x5xx (códigos) y 0x6xx/0x7xx (respuestas)
             // La centralita suele contestar «espera» (7F A9 78) y manda los códigos un rato después:
             // se amplía la espera del adaptador para no cortar antes de que lleguen
             sendQuiet("ATAT0")
@@ -198,7 +236,7 @@ class ObdConnection(private val device: BluetoothDevice) {
             send("ATCAF0")
             send("ATH1")
             send("ATSH101")
-            send("ATCRA6XX")
+            setRxFilter("6XX")
             sendQuiet("ATAT0")
             sendQuiet("ATSTFF")
             currentHeader = null
