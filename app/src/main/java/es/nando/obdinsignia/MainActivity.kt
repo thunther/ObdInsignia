@@ -91,6 +91,12 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var customPids: List<CustomPid> = emptyList()
     @Volatile private var connection: ObdConnection? = null
     @Volatile private var consoleOpen = false
+
+    // Lectura rápida (prueba): varios PID estándar en una sola petición
+    private var fastGood = 0
+    private var fastFaults = 0
+    private var fastBrokenSession = false
+    private var fastVerdictShown = false
     @Volatile private var dtcOpen = false
     @Volatile private var scannerOpen = false
     @Volatile private var modulesOpen = false
@@ -372,6 +378,8 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_OBD_PAUSE, 9,
                     if (ObdPause.isPaused(this@MainActivity)) "Reanudar OBD (libre hasta las ${ObdPause.untilText(this@MainActivity)})"
                     else "Liberar OBD ${ObdPause.MINUTES} min (para otra app)")
+                menu.add(0, MENU_FAST_READ, 9,
+                    "Lectura rápida (prueba): " + if (fastReadEnabled()) "ACTIVADA" else "desactivada")
                 menu.add(0, MENU_BG_WATCH, 9,
                     "Vigilar en segundo plano: " + if (backgroundWatchEnabled()) "ACTIVADO" else "desactivado")
                 if (unsupported.isNotEmpty()) {
@@ -408,6 +416,7 @@ class MainActivity : AppCompatActivity() {
                                 toast("OBD libre hasta las ${ObdPause.untilText(this@MainActivity)}. Ya puedes abrir la otra app.")
                             }
                         }
+                        MENU_FAST_READ -> toggleFastRead()
                         MENU_BG_WATCH -> {
                             if (backgroundWatchEnabled()) {
                                 confirmDisableBackgroundWatch()
@@ -1198,7 +1207,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Sube el registro CAN al servidor del desarrollador (carballino.tv). Devuelve el texto para el usuario. */
-    private fun uploadCanLog(log: String, note: String): String = try {
+    private fun uploadCanLog(log: String, note: String): String = if (TestDevice.isRobot(this)) {
+        // Los robots de pruebas de Google tocan todos los botones: no se envía nada al servidor
+        "Envío desactivado en dispositivos de prueba"
+    } else try {
         // Se envía como un formulario web normal, identificándose como nando_OBD2.
         // El registro va comprimido (gzip + base64) para que ocupe menos.
         val gz = java.io.ByteArrayOutputStream().also { out ->
@@ -1241,7 +1253,8 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Valores detectados (antes «Candidatos»)
 
     /** Los que aún no tienen nombre se guardan como «Candidato» (compatibilidad) y se muestran así. */
-    private fun detectedName(c: CustomPid) = if (c.name == "Candidato") "Sin identificar" else c.name
+    private fun detectedName(c: CustomPid) = if (c.name != "Candidato") c.name
+        else CustomPidStore.known(c.header, c.command)?.let { "${it.name} (ya en la app)" } ?: "Sin identificar"
 
     private fun showDetectedInfo() {
         AlertDialog.Builder(this)
@@ -1270,7 +1283,7 @@ class MainActivity : AppCompatActivity() {
         val vin = address?.let { prefs.getString(KEY_VIN_PREFIX + it, null) }?.takeIf { it.isNotEmpty() }
         val info = vin?.let { Vin.decode(it) }
         val car = EditText(this).apply {
-            hint = "Coche (ej. Opel Insignia 2.0 CDTI)"
+            hint = "Marca, modelo y motor (ej. Opel Astra J 1.7 CDTI)"
             isSingleLine = true
             setText(prefs.getString(KEY_DETECTED_CAR, null) ?: info?.make?.takeIf { it != "Desconocido" }.orEmpty())
         }
@@ -1280,12 +1293,20 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(prefs.getString(KEY_DETECTED_YEAR, null) ?: info?.modelYear?.toString().orEmpty())
         }
-        val named = candidates.count { it.name != "Candidato" }
+        val named = candidates.count { detectedName(it) != "Sin identificar" }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
             addView(makeText("Se enviarán ${candidates.size} valores ($named con nombre). Indica el coche para saber en cuáles funcionan:", 14f, 0xFFDDDDDD.toInt()).apply {
                 gravity = Gravity.START
+            })
+            if (named == 0) addView(makeText(
+                "⚠️ Ningún valor tiene nombre todavía. Si has visto qué mide alguno (freno, luces, aire…), " +
+                    "tócalo y elige «Ponerle nombre» antes de enviar: sin nombre no puedo añadirlo a la app.",
+                14f, 0xFFFFC107.toInt()
+            ).apply {
+                gravity = Gravity.START
+                setPadding(0, dp(8), 0, dp(8))
             })
             addView(car)
             addView(year)
@@ -1293,7 +1314,7 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("📤 Enviar valores detectados")
             .setView(box)
-            .setPositiveButton("Enviar") { _, _ ->
+            .setPositiveButton(if (named == 0) "Enviar igualmente" else "Enviar") { _, _ ->
                 val carText = car.text.toString().trim().take(60)
                 val yearText = year.text.toString().trim().take(4)
                 prefs.edit().putString(KEY_DETECTED_CAR, carText).putString(KEY_DETECTED_YEAR, yearText).apply()
@@ -1331,8 +1352,11 @@ class MainActivity : AppCompatActivity() {
         buildGrid()
     }
 
-    private fun addToCandidates(c: CustomPid): Boolean {
-        if (candidates.any { it.command == c.command && it.formula == c.formula }) return false
+    private fun addToCandidates(found: CustomPid): Boolean {
+        // Si la app ya conoce ese dato, se guarda con su nombre y su fórmula buenos (no como un bit suelto)
+        val c = CustomPidStore.known(found.header, found.command)
+            ?.let { k -> found.copy(name = k.name, formula = k.formula, unit = k.unit) } ?: found
+        if (candidates.any { it.command == c.command && (it.formula == c.formula || it.name == c.name && c.name != "Candidato") }) return false
         saveCandidates(candidates + c)
         return true
     }
@@ -1486,7 +1510,11 @@ class MainActivity : AppCompatActivity() {
 
     /** Sección de fábrica de cada PID personalizado. */
     /** Sección de origen de los PID estándar: los del par y similares van a «Motor» (lista). */
-    private fun stdHome(key: String) = if (key in ENGINE_STD_KEYS) SCREEN_ENGINE else SCREEN_OTHER
+    private fun stdHome(key: String) = when (key) {
+        in ENGINE_STD_KEYS -> SCREEN_ENGINE
+        in FAP_STD_KEYS -> SCREEN_FAP
+        else -> SCREEN_OTHER
+    }
 
     private fun customHome(c: CustomPid): String = when {
         c.command in FAP_COMMANDS -> SCREEN_FAP
@@ -2594,6 +2622,7 @@ class MainActivity : AppCompatActivity() {
                 lastCoolantRead = 0L
                 runOnUiThread { askNotificationPermissionOnce() }
                 readVehicleOnce(conn, device.address)
+                resetFastStats()
                 pollLoop(conn, baroKpa)
             } catch (e: CancellationException) {
                 throw e
@@ -2870,6 +2899,90 @@ class MainActivity : AppCompatActivity() {
         setStatus("Desconectado")
     }
 
+    // ---------------------------------------------------------------- Lectura rápida (prueba)
+
+    private fun fastReadEnabled() = prefs.getBoolean(KEY_FAST_READ, false)
+
+    private fun resetFastStats() {
+        fastGood = 0
+        fastFaults = 0
+        fastBrokenSession = false
+        fastVerdictShown = false
+    }
+
+    private fun toggleFastRead() {
+        if (fastReadEnabled()) {
+            prefs.edit().putBoolean(KEY_FAST_READ, false).apply()
+            toast("Lectura rápida desactivada: un dato por petición (máxima compatibilidad)")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("⚡ Lectura rápida (prueba)")
+            .setMessage("Pide hasta 6 datos estándar del motor en una sola petición, así las pantallas se refrescan más rápido.\n\n" +
+                "No funciona en todos los coches ni con todos los adaptadores (algunos ELM327 baratos no lo admiten). " +
+                "La app lo comprueba sola: si ve fallos vuelve al modo normal y te propone desactivarla. " +
+                "Ningún dato se pierde: lo que no llegue se vuelve a pedir uno a uno.")
+            .setPositiveButton("Activar") { _, _ ->
+                prefs.edit().putBoolean(KEY_FAST_READ, true).apply()
+                resetFastStats()
+                Stats.track("lectura_rapida", mapOf("estado" to "activada"))
+                toast("Lectura rápida activada")
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /**
+     * Pide en bloques de 6 los PID estándar que lo admiten.
+     * Devuelve los bytes recibidos por comando y el conjunto de comandos que iban en algún bloque.
+     */
+    private fun fastPrefetch(conn: ObdConnection, pids: List<StandardPid>): Pair<Map<String, IntArray>, Set<String>> {
+        if (!fastReadEnabled() || fastBrokenSession) return emptyMap<String, IntArray>() to emptySet()
+        val batchable = pids.filter { it.command.length == 4 && (it.command.substring(2).toIntOrNull(16) ?: -1) in ObdParser.MULTI_PID_LEN }
+        if (batchable.size < 2) return emptyMap<String, IntArray>() to emptySet()
+        val got = HashMap<String, IntArray>()
+        val tried = HashSet<String>()
+        for (chunk in batchable.chunked(6)) {
+            val ids = chunk.map { it.command.substring(2).toInt(16) }
+            tried += chunk.map { it.command }
+            // Al motor directamente (7E0): con 7DF podrían contestar a la vez el cambio automático u otros módulos
+            val res = try { conn.queryMulti("7E0", ids) } catch (e: ObdTimeoutException) { null }
+            if (res == null) { fastFaults++; continue }
+            fastGood++
+            for ((pid, bytes) in res) got[String.format("01%02X", pid)] = bytes
+        }
+        return got to tried
+    }
+
+    /** Valora cómo va la lectura rápida y, si falla, vuelve al modo normal y propone desactivarla. */
+    private fun checkFastRead() {
+        if (!fastReadEnabled() || fastVerdictShown) return
+        val total = fastGood + fastFaults
+        if (fastFaults >= 3 && fastFaults * 4 >= total) {
+            fastBrokenSession = true
+            fastVerdictShown = true
+            Stats.track("lectura_rapida", mapOf("estado" to "fallos", "ok" to fastGood, "fallos" to fastFaults))
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                AlertDialog.Builder(this)
+                    .setTitle("⚡ Lectura rápida: no funciona bien aquí")
+                    .setMessage("Tu coche o tu adaptador no responden bien cuando se piden varios datos a la vez " +
+                        "($fastFaults fallos de $total peticiones). Ya he vuelto al modo normal en esta conexión.\n\n" +
+                        "¿La desactivo para siempre? Es lo más compatible.")
+                    .setPositiveButton("Desactivar") { _, _ ->
+                        prefs.edit().putBoolean(KEY_FAST_READ, false).apply()
+                        toast("Lectura rápida desactivada")
+                    }
+                    .setNegativeButton("Probar en la próxima conexión", null)
+                    .show()
+            }
+        } else if (fastFaults == 0 && fastGood >= 30) {
+            fastVerdictShown = true
+            Stats.track("lectura_rapida", mapOf("estado" to "funciona", "ok" to fastGood))
+            runOnUiThread { toast("⚡ Lectura rápida comprobada: funciona bien con tu coche y adaptador") }
+        }
+    }
+
     private fun readNumber(conn: ObdConnection, command: String, calc: (IntArray) -> Double?): Double? =
         try {
             conn.query(STD_HEADER, command)?.let(calc)
@@ -2900,6 +3013,10 @@ class MainActivity : AppCompatActivity() {
             // Datos estándar: solo los que están a la vista, así el resto se refresca antes
             var coolantNow: Double? = null
             var rpmNow: Double? = null
+            val wanted = StandardPids.ALL.filter {
+                isVisible(it.key, stdHome(it.key)) && !(it.key == "rpm" && carRpmFresh())
+            }
+            val (fastBytes, fastTried) = fastPrefetch(conn, wanted)
             for (p in StandardPids.ALL) {
                 if (!isVisible(p.key, stdHome(p.key))) continue
                 if (p.key == "rpm" && carRpmFresh()) {
@@ -2907,7 +3024,12 @@ class MainActivity : AppCompatActivity() {
                     rpmNow = car.rpm?.toDouble()
                     continue
                 }
-                val v = readNumber(conn, p.command, p.calc)
+                val v = fastBytes[p.command]?.let(p.calc) ?: run {
+                    val single = readNumber(conn, p.command, p.calc)
+                    // Iba en el bloque, no llegó y uno a uno sí: el modo rápido pierde datos
+                    if (single != null && p.command in fastTried) fastFaults++
+                    single
+                }
                 show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
                 if (p.key == "fuel") updateGauge(p.key, null, v)
                 if (p.key == "rpm") {
@@ -2921,6 +3043,7 @@ class MainActivity : AppCompatActivity() {
                     showHint("coolant", coolantHint(v))
                 }
             }
+            if (fastTried.isNotEmpty()) checkFastRead()
             // Termostato: la temperatura se vigila al menos cada 2 minutos aunque la casilla no esté a la vista
             val nowMs = System.currentTimeMillis()
             // (con la app minimizada se lee cada 30 s para los avisos de calentamiento)
@@ -3762,6 +3885,7 @@ class MainActivity : AppCompatActivity() {
                     progress.text = "Paso 2 terminado."
                     showCandidates()
                     refreshButtons(false)
+                    offerScanUpload(scanOff, scanOn)
                 }
             }
         }
@@ -3796,6 +3920,51 @@ class MainActivity : AppCompatActivity() {
                 scannerOpen = false
             }
             .show()
+    }
+
+    /**
+     * Si el escáner encontró datos que la app no conoce, se envían al desarrollador para estudiarlos.
+     * Con las estadísticas aceptadas se envía solo (avisando); si no, se pregunta antes.
+     */
+    private fun offerScanUpload(off: Map<Int, IntArray>, on: Map<Int, IntArray>) {
+        val newDids = off.keys.filter { did ->
+            val cmd = PidScanner.command(did)
+            CustomPidStore.known("7E0", cmd) == null && customPids.none { it.command.equals(cmd, true) }
+        }
+        if (newDids.isEmpty()) return
+        val address = prefs.getString("last_device", null)
+        val info = address?.let { prefs.getString(KEY_VIN_PREFIX + it, null) }?.takeIf { it.isNotEmpty() }?.let { Vin.decode(it) }
+        val car = prefs.getString(KEY_DETECTED_CAR, null)?.takeIf { it.isNotBlank() } ?: info?.make ?: "?"
+        val year = prefs.getString(KEY_DETECTED_YEAR, null)?.takeIf { it.isNotBlank() } ?: info?.modelYear?.toString() ?: "?"
+        val log = buildString {
+            append("ESCÁNER DE PIDs · ${newDids.size} datos nuevos de ${off.size} que responden\n")
+            append("Coche: $car · Año: $year\n")
+            // Nunca el bastidor completo: solo fabricante y código de modelo
+            info?.let { append("VIN (sin número de serie): ${it.vin.take(8)} · ${it.make}\n") }
+            append("Dispositivo: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n")
+            append("Nuevos: ").append(newDids.joinToString(", ") { PidScanner.command(it) }).append("\n\n")
+            append(PidScanner.report(off, on))
+        }
+        val note = "Escáner · ${newDids.size} nuevos · $car $year".trim()
+        fun upload() = lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { uploadCanLog(log, note) }
+            toast(if (result.startsWith("Registro enviado")) "📤 ${newDids.size} datos nuevos enviados al desarrollador. ¡Gracias!" else result)
+            Stats.track("escaner_enviado", mapOf("nuevos" to newDids.size))
+        }
+        if (Stats.consent() == true) {
+            upload()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("🔍 ${newDids.size} datos nuevos")
+                .setMessage(
+                    "El escáner ha encontrado datos que la app todavía no conoce. ¿Los envías al desarrollador " +
+                        "para estudiarlos y añadirlos? Solo se envían los valores leídos, la marca, el modelo y el año " +
+                        "(nunca el bastidor completo ni la ubicación)."
+                )
+                .setPositiveButton("Enviar") { _, _ -> upload() }
+                .setNegativeButton("No", null)
+                .show()
+        }
     }
 
     private fun chooseCandidate(c: PidScanner.Candidate, sourceText: TextView) {
@@ -4313,6 +4482,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_DETECTED_CAR = "detected_car"
         private const val KEY_DETECTED_YEAR = "detected_year"
         private const val KEY_BG_WATCH = "background_watch"
+        private const val KEY_FAST_READ = "fast_read"
+        private const val MENU_FAST_READ = 30
         private const val MENU_STATS = 13
 
         private const val KEY_FAP_STATS_DAY = "fap_stats_day"
@@ -4363,6 +4534,9 @@ class MainActivity : AppCompatActivity() {
 
         /** PID estándar que van en la pantalla «Motor» */
         private val ENGINE_STD_KEYS = setOf("torque", "torque_dem", "torque_ref", "cact", "run_time", "dist_dtc", "ecu_volt")
+
+        /** PID estándar que van en la pantalla «FAP» */
+        private val FAP_STD_KEYS = setOf("dpf_temp", "dpf_dp_std")
 
         /** Parejas que se muestran siempre juntas (la segunda justo después de la primera) */
         private val TILE_PAIRS = listOf("220023" to "22308A")   // presión del rail: real y pedida

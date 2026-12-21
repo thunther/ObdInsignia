@@ -61,6 +61,7 @@ object Stats {
     /** Envía un evento si está permitido; nunca rompe la app si falla. */
     fun track(event: String, extra: Map<String, Any> = emptyMap()) {
         if (!ready || consent() != true) return
+        if (TestDevice.isRobot(appCtx)) return   // robots de pruebas de Google: no cuentan
         try {
             val props = mutableMapOf<String, Any>(
                 "instalacion" to installId(),

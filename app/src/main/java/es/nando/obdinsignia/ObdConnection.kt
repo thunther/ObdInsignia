@@ -65,6 +65,14 @@ class ObdConnection(private val device: BluetoothDevice) {
         return ObdParser.dataBytes(raw, command)
     }
 
+    /** Hasta 6 PID del modo 01 en una sola petición (lectura rápida). null = respuesta que no se entiende. */
+    @Synchronized
+    fun queryMulti(header: String, pids: List<Int>, timeoutMs: Long = 3000): Map<Int, IntArray>? {
+        setHeader(header)
+        val raw = send("01" + pids.joinToString("") { String.format("%02X", it) }, timeoutMs)
+        return ObdParser.multiPid(raw, pids)
+    }
+
     @Synchronized
     fun readVoltage(): Double? = try {
         Regex("""\d+(\.\d+)?""").find(send("ATRV"))?.value?.toDouble()

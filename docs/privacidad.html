@@ -20,7 +20,7 @@
 <body>
 
 <h1>Política de privacidad de nando_OBD2</h1>
-<p class="fecha">Última actualización: 16 de diciembre de 2026 (registro CAN)</p>
+<p class="fecha">Última actualización: 21 de diciembre de 2026 (valores detectados y escáner de PIDs)</p>
 
 <p>nando_OBD2 es una aplicación para Android que lee datos del motor, del filtro de partículas (FAP), de la batería
 y de los frenos de un coche mediante un adaptador OBD2 Bluetooth y, si existe, el módulo CANbus de la pantalla del coche.
@@ -69,6 +69,20 @@ Las estadísticas se pueden desactivar en cualquier momento desde los ajustes de
 el identificador aleatorio de instalación, la versión de la aplicación y el modelo de la pantalla) a un servidor del desarrollador
 alojado en carballino.tv. Solo se envía cuando el usuario pulsa ese botón, y se usa únicamente para añadir compatibilidad
 con más coches y pantallas. La dirección IP no se guarda.</p>
+
+<h3>Valores detectados y escáner de PIDs</h3>
+<p>Para que la aplicación funcione con más coches, se pueden enviar al mismo servidor del desarrollador:</p>
+<ul>
+  <li><strong>Valores detectados</strong>: solo cuando el usuario pulsa «Enviar al desarrollador». Incluye los nombres que el usuario
+  ha puesto a cada valor, los comandos y fórmulas, el valor leído en ese momento, la marca, el modelo y el año que indique el usuario.</li>
+  <li><strong>Escáner de PIDs</strong>: al terminar un escaneo, si encuentra datos que la aplicación todavía no conoce. Se envían
+  los valores leídos con el motor parado y en marcha. Si el usuario ha aceptado las estadísticas anónimas se envía automáticamente
+  (avisando en pantalla); si no, se le pregunta antes.</li>
+</ul>
+<p>En ambos casos se añaden el identificador aleatorio de instalación, la versión de la aplicación, el modelo y la versión de Android
+del dispositivo y, si se ha leído, solo los 8 primeros caracteres del número de bastidor (fabricante y código de modelo),
+nunca el número de serie ni la ubicación. La dirección IP no se guarda. Los dispositivos de prueba automática de Google
+no envían nada.</p>
 
 <h2>4. Permisos que usa la aplicación</h2>
 <table>

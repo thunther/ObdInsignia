@@ -42,7 +42,14 @@ object StandardPids {
         StandardPid("cact", "Temp. intercooler", "°C", "0177", 0, false) { b -> b.getOrNull(1)?.let { it - 40.0 } },
         StandardPid("run_time", "Tiempo desde arranque", "min", "011F", 0, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 60.0 else null },
         StandardPid("dist_dtc", "Km desde borrado de códigos", "km", "0131", 0, false) { b -> if (b.size >= 2) b[0] * 256.0 + b[1] else null },
-        StandardPid("ecu_volt", "Tensión centralita", "V", "0142", 2, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 1000.0 else null }
+        StandardPid("ecu_volt", "Tensión centralita", "V", "0142", 2, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 1000.0 else null },
+        // Vistos con OpenOBD en el Insignia (21/12/2026): el primer byte dice qué sensores trae
+        StandardPid("dpf_temp", "Temp. entrada FAP (en vivo)", "°C", "017C", 0, false) { b ->
+            if (b.size >= 3 && (b[0] and 1) == 1) (b[1] * 256 + b[2]) / 10.0 - 40 else null
+        },
+        StandardPid("dpf_dp_std", "Presión dif. FAP (fina)", "kPa", "017A", 2, false) { b ->
+            if (b.size >= 3 && (b[0] and 1) == 1) (b[1] * 256 + b[2]).let { if (it > 32767) it - 65536 else it } / 100.0 else null
+        }
     )
 }
 
@@ -160,6 +167,10 @@ object CustomPidStore {
         CustomPid("Presión A/C", "7E0", "221564", "A*14", "kPa"),
         CustomPid("Tensión sensor presión A/C", "7E0", "221144", "A*5/255", "V")
     )
+
+    /** PID que la app ya conoce con esa cabecera y comando (para nombrar solos los que encuentra el escáner). */
+    fun known(header: String, command: String): CustomPid? =
+        DEFAULTS.firstOrNull { it.header.equals(header, true) && it.command.equals(command, true) }
 
     fun load(ctx: Context): List<CustomPid> {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
