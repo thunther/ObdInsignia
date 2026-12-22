@@ -43,3 +43,14 @@ Bus de confort (MS-CAN 95 kbit/s, adaptador STN con `STP63`):
 
 Códigos GM: servicio `$A9 81 12` (el motor responde primero `7F A9 78` = espera). Borrado: `$04`.
 VIN de este coche: código de modelo `GS5EM` (Insignia A), motor `A20DTH`.
+
+## Textos en la pantalla del cuadro (DIC) · vLinker MC (registro de OPL Monitor, 22/12/2026)
+En MS-CAN con identificadores de 29 bits (`STP 64`). Comandos `VT…` propios del vLinker.
+1. `VTSET_FM 10B26060,1FFFFF00` · `VT SDST 1A` · `VT SET_CAN_FC 30 00 00, 1, 10B24080` · `STCFCPA 10B24080, 10B26060`
+2. `VT SET_HD 10AC0080` → `00 01 02 00 00 00 00` (aviso al cuadro, sin ISO-TP: `ATCAF0`)
+3. `ATCAF1` · `VT SET_HD 10B24080` → `02 01 02 02 00` + texto ASCII con líneas separadas por `0D 0A` (ISO-TP). El cuadro contesta desde `10B26060` (dir. 60).
+4. Al empezar y al terminar: `VT SET_HD 10400080` → `04 0C 02 FF FF` = **pitido del cuadro** (confirmado en el coche). OPL pita al empezar, hacia el 25 % y al terminar.
+5. Vuelta al motor: `STPC` · `STP 33` · `STPO` · `VTSET_FM 7E8,5FF` · `VT SET_CAN_FC 30 00 00, 1, 7E0` · `STCFCPA 7E0, 7E8`.
+El texto se repite cada ~2 s (el cuadro lo borra solo).
+
+Progreso de la regeneración: `223274` = A×100/255 % (OPL lo lee en el DPID `$FE` = 3274 + 3275). Sube de 0 a 100 % en ~7 min; `223275` (saturación) bajó de 80 % a 35 %.

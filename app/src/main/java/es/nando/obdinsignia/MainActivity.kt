@@ -98,6 +98,14 @@ class MainActivity : AppCompatActivity() {
     private var fastBrokenSession = false
     private var fastVerdictShown = false
     private var currentAdapter = ""     // dirección Bluetooth del adaptador conectado
+    // Textos en el cuadro del coche (vLinker + Opel)
+    private var dicLastSent = 0L
+    private var dicShowing = false
+    @Volatile private var dicFinalText: String? = null
+    @Volatile private var dicFinalUntil = 0L
+    @Volatile private var dicFinalToneDone = true
+    private var dicChimed25 = false
+    @Volatile private var dicTestText: String? = null
     private var adapterName = ""
     @Volatile private var dtcOpen = false
     @Volatile private var scannerOpen = false
@@ -380,6 +388,8 @@ class MainActivity : AppCompatActivity() {
                 menu.add(0, MENU_OBD_PAUSE, 9,
                     if (ObdPause.isPaused(this@MainActivity)) "Reanudar OBD (libre hasta las ${ObdPause.untilText(this@MainActivity)})"
                     else "Liberar OBD ${ObdPause.MINUTES} min (para otra app)")
+                menu.add(0, MENU_DIC, 9,
+                    "Avisos en el cuadro del coche: " + if (dicEnabled()) "ACTIVADOS" else "desactivados")
                 menu.add(0, MENU_FAST_READ, 9,
                     "Lectura rápida (prueba): " + if (fastReadEnabled()) "ACTIVADA" else "desactivada")
                 menu.add(0, MENU_BG_WATCH, 9,
@@ -419,6 +429,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         MENU_FAST_READ -> toggleFastRead()
+                        MENU_DIC -> showDicSettings()
                         MENU_BG_WATCH -> {
                             if (backgroundWatchEnabled()) {
                                 confirmDisableBackgroundWatch()
@@ -1183,6 +1194,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             sendBtn.setOnClickListener { button ->
+                if (testMode && BuildConfig.FLAVOR == "play") {
+                    // Sin caja CANbus el registro solo lleva marcas, sin datos del coche: no sirve de nada.
+                    // (Los robots de Google llegaron a enviar uno de estos tocando todos los botones.)
+                    toast("Sin caja CANbus no hay datos del coche que enviar. Este modo solo sirve para ver cómo funciona.")
+                    return@setOnClickListener
+                }
                 button.isEnabled = false
                 val log = if (testMode)
                     "REGISTRO DE PRUEBA (sin caja CANbus)\nDispositivo: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n\n" +
@@ -2914,6 +2931,82 @@ class MainActivity : AppCompatActivity() {
         setStatus("Desconectado")
     }
 
+    // ---------------------------------------------------------------- Textos en el cuadro (vLinker)
+
+    private fun dicEnabled() = prefs.getBoolean(KEY_DIC, true)
+
+    /** Solo Opel / Vauxhall (GMLAN): por el número de bastidor guardado de este adaptador. */
+    private fun isOpelCar(): Boolean {
+        val vin = prefs.getString(KEY_VIN_PREFIX + currentAdapter, null) ?: return false
+        return vin.take(3) in setOf("W0L", "W0V", "W0S", "SED", "VXK")
+    }
+
+    /**
+     * En cada vuelta: durante una regeneración del FAP muestra el progreso en la pantalla del cuadro,
+     * como OPL Monitor. El cuadro borra el texto al rato, por eso se repite cada [DIC_REFRESH_MS].
+     */
+    private fun dicTick(conn: ObdConnection, readings: Map<String, Double>) {
+        if (!conn.canWriteDic) return
+        val now = System.currentTimeMillis()
+        dicTestText?.let {
+            dicTestText = null
+            val ok = conn.dicText(it, chime = true)
+            Stats.track("cuadro_dic", mapOf("evento" to "prueba", "ok" to ok))
+            runOnUiThread { toast(if (ok) "Mensaje enviado al cuadro. ¿Lo ves en la pantalla central?" else "El adaptador no aceptó el mensaje") }
+            return
+        }
+        if (!dicEnabled() || !isOpelCar()) return
+        val p = readings[RegenMonitor.STATUS]?.let { Math.round(it).toInt().coerceIn(0, 100) }
+        val text = when {
+            regen.active -> "FAP\r\nRegenerando\r\n" + (p?.let { "$it%" } ?: "en curso")
+            now < dicFinalUntil -> dicFinalText ?: return
+            else -> {
+                dicShowing = false
+                return
+            }
+        } + "\r\n\r\n(nando_OBD2)"
+        if (now - dicLastSent < DIC_REFRESH_MS) return
+        dicLastSent = now
+        val first = !dicShowing
+        if (first) dicChimed25 = false
+        // Pitidos del cuadro como OPL Monitor: al empezar, al pasar del 25 % y al terminar
+        val at25 = regen.active && !dicChimed25 && p != null && p >= 25
+        if (at25) dicChimed25 = true
+        val tone = first || at25 || (!regen.active && !dicFinalToneDone)
+        if (!regen.active) dicFinalToneDone = true
+        val ok = conn.dicText(text, chime = tone)
+        if (first) Stats.track("cuadro_dic", mapOf("evento" to "regeneracion", "ok" to ok))
+        dicShowing = true
+    }
+
+    private fun showDicSettings() {
+        val conn = connection
+        val vlinker = conn?.canWriteDic == true
+        val msg = "Con un adaptador vLinker en un Opel / Vauxhall, la app escribe en la pantalla central del cuadro " +
+            "el progreso de la regeneración del FAP («FAP · Regenerando 43%»), igual que OPL Monitor.\n\n" +
+            "Solo se manda un texto a la pantalla: no se cambia ninguna configuración del coche.\n\n" +
+            when {
+                conn == null -> "Conecta el adaptador para comprobar si es compatible."
+                vlinker -> "✅ Tu adaptador es compatible (${conn.vtId})."
+                else -> "❌ Tu adaptador no es un vLinker: esta función no está disponible con él."
+            }
+        AlertDialog.Builder(this)
+            .setTitle("Avisos en el cuadro del coche")
+            .setMessage(msg)
+            .setPositiveButton(if (dicEnabled()) "Desactivar" else "Activar") { _, _ ->
+                prefs.edit().putBoolean(KEY_DIC, !dicEnabled()).apply()
+                toast(if (dicEnabled()) "Avisos en el cuadro activados" else "Avisos en el cuadro desactivados")
+            }
+            .apply {
+                if (vlinker) setNeutralButton("Probar ahora") { _, _ ->
+                    dicTestText = "nando_OBD2\r\nPrueba de\r\nmensaje"
+                    toast("Enviando mensaje de prueba al cuadro…")
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
     // ---------------------------------------------------------------- Lectura rápida (prueba)
 
     private fun fastReadEnabled() = prefs.getBoolean(KEY_FAST_READ, false)
@@ -2948,6 +3041,7 @@ class MainActivity : AppCompatActivity() {
             "elm" to conn.elmVersion.ifEmpty { "?" },
             "descripcion" to conn.deviceDesc.ifEmpty { "?" },
             "chip_stn" to conn.stnId.ifEmpty { "no" },
+            "vlinker" to conn.vtId.ifEmpty { "no" },
             "protocolo" to conn.protocolNum.ifEmpty { "?" },
             "intento" to conn.initAttempt,
             "lectura_rapida" to fastVerdict(),
@@ -3204,6 +3298,7 @@ class MainActivity : AppCompatActivity() {
                     ?.let { onRegenEvent(it) }
             }
             updateBanner(regen.active, RegenMonitor.soot(readings))
+            dicTick(conn, readings)
 
             delay(100)
         }
@@ -3286,6 +3381,11 @@ class MainActivity : AppCompatActivity() {
                 "Regeneración del FAP terminada" to "El filtro se ha limpiado correctamente."
             RegenMonitor.Event.INTERRUPTED ->
                 "Regeneración del FAP interrumpida" to "Se cortó antes de terminar. En el próximo viaje intenta conducir 15–20 minutos seguidos."
+        }
+        if (event != RegenMonitor.Event.STARTED && dicShowing) {
+            dicFinalText = "FAP\r\nRegeneracion\r\n" + if (event == RegenMonitor.Event.FINISHED) "completada" else "interrumpida"
+            dicFinalUntil = System.currentTimeMillis() + DIC_FINAL_MS
+            dicFinalToneDone = false
         }
         if (event != RegenMonitor.Event.STARTED) {
             val key = if (event == RegenMonitor.Event.FINISHED) "regen_finished" else "regen_interrupted"
@@ -4537,6 +4637,10 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_DETECTED_YEAR = "detected_year"
         private const val KEY_BG_WATCH = "background_watch"
         private const val KEY_FAST_READ = "fast_read"
+        private const val KEY_DIC = "dic_messages"
+        private const val MENU_DIC = 31
+        private const val DIC_REFRESH_MS = 2500L
+        private const val DIC_FINAL_MS = 12_000L
         private const val KEY_ADAPTER_PROTO = "adapter_proto_"
         private const val KEY_ADAPTER_FAST = "adapter_fast_"
         private const val MENU_FAST_READ = 30

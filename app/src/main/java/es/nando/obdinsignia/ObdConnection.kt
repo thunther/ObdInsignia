@@ -53,6 +53,14 @@ class ObdConnection(private val device: BluetoothDevice) {
         private set
     var initAttempt = 0        // en qué intento se encontró el protocolo (1 = a la primera)
         private set
+    var vtId = ""              // VTI: solo los vLinker («vLinker MC v2.2.92»)
+        private set
+
+    /** Los vLinker pueden escribir textos en la pantalla del cuadro (DIC) de los Opel por GMLAN. */
+    val canWriteDic get() = vtId.contains("vLinker", ignoreCase = true)
+
+    /** Tras escribir en el cuadro el adaptador queda filtrando solo el motor (7E8): hay que reiniciarlo para otros módulos. */
+    private var dicDirty = false
 
     /**
      * Configura el ELM327 y devuelve la descripción del protocolo detectado.
@@ -67,6 +75,8 @@ class ObdConnection(private val device: BluetoothDevice) {
         }
         deviceDesc = infoQuery("AT@1")
         stnId = infoQuery("STI")
+        vtId = if (stnId.isNotEmpty()) infoQuery("VTI") else ""
+        dicDirty = false
         // Primero la búsqueda automática. Algunos ELM327 baratos se quedan «SEARCHING...» sin contestar
         // o dicen UNABLE TO CONNECT a la primera: entonces se prueban a mano los protocolos CAN
         // (el 6, CAN 11 bits a 500 kbps, es el de casi todos los coches desde 2008) y otra vez el automático.
@@ -92,6 +102,79 @@ class ObdConnection(private val device: BluetoothDevice) {
         }
         throw IOException("La centralita no responde ($last). ¿Está el contacto puesto? " +
             "Si es un ELM327 barato, desenchúfalo del coche, vuelve a enchufarlo y conecta de nuevo.")
+    }
+
+    // ---------------------------------------------------------------- Textos en el cuadro (DIC), solo vLinker
+    // Secuencia copiada de un registro Bluetooth de OPL Monitor con un vLinker MC en el Insignia (22/12/2026):
+    // se cambia al bus de confort MS-CAN con identificadores de 29 bits (STP 64), se avisa al cuadro (0x10AC0080) y se le manda
+    // el texto por ISO-TP a 0x10B24080 («02 01 02 02 00» + texto con saltos CR LF). Responde desde 0x10B26060.
+
+    /** Escribe [text] (líneas separadas por \r\n) en la pantalla central del cuadro. */
+    @Synchronized
+    fun dicText(text: String, chime: Boolean = false): Boolean {
+        if (!canWriteDic) return false
+        val bytes = text.toByteArray(Charsets.ISO_8859_1).take(60)
+        val payload = "0201020200" + bytes.joinToString("") { String.format("%02X", it.toInt() and 0xFF) }
+        return try {
+            dicBus()
+            dicCmd("VTSET_FM 10B26060,1FFFFF00")
+            dicCmd("VT SDST 1A")
+            dicCmd("VT SET_CAN_FC 30 00 00, 1, 10B24080")
+            dicCmd("STCFCPA 10B24080, 10B26060")
+            dicCmd("VT SET_HD 10AC0080")
+            send("00010200000000 0")
+            dicCmd("AT CAF1")
+            dicBus()
+            dicCmd("VT SET_HD 10B24080")
+            send("$payload 0", 3000)
+            if (chime) {
+                // Pitido del cuadro (comprobado en el coche): OPL Monitor pita al empezar, al 25 % y al terminar
+                dicCmd("AT CAF0")
+                dicCmd("VT SET_HD 10400080")
+                send("040C02FFFF 0")
+            }
+            true
+        } catch (e: IOException) {
+            false
+        } finally {
+            restoreAfterDic()
+        }
+    }
+
+    private fun dicCmd(cmd: String) {
+        val r = send(cmd)
+        if (r.contains("?")) throw IOException("El adaptador no admite $cmd")
+    }
+
+    private fun dicBus() {
+        dicCmd("AT CAF0")
+        dicCmd("STPC")
+        dicCmd("ST P 64")
+        dicCmd("STPO")
+    }
+
+    /** Vuelve al bus del motor como hace OPL Monitor (solo escucha 7E8). */
+    private fun restoreAfterDic() {
+        try {
+            for (cmd in listOf("AT CAF0", "STPC", "ST P 33", "STPO", "VTSET_FM 7E8,5FF",
+                    "VT SET_CAN_FC 30 00 00, 1, 7E0", "STCFCPA 7E0, 7E8", "AT CAF1")) sendQuiet(cmd)
+        } catch (ignored: IOException) { }
+        currentHeader = null
+        dicDirty = true
+    }
+
+    /** Reinicio completo del adaptador para leer otros módulos después de escribir en el cuadro. */
+    private fun resetAfterDic() {
+        dicDirty = false
+        try {
+            send("ATZ", 4000)
+            Thread.sleep(500)
+            for (cmd in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) sendQuiet(cmd)
+            sendQuiet("ATSP" + protocolNum.ifEmpty { "0" })
+            send("0100", 10000)
+        } catch (ignored: IOException) { }
+        clearFilterCmd = null
+        currentHeader = null
     }
 
     /** Pregunta informativa: vacío si el adaptador no la entiende. */
@@ -150,6 +233,7 @@ class ObdConnection(private val device: BluetoothDevice) {
 
     @Synchronized
     private fun setHeader(header: String) {
+        if (dicDirty && header != "7E0" && header != "7DF") resetAfterDic()
         if (header != currentHeader) {
             send("ATSH$header")
             // Módulos GMLAN (cabecera 24x): la respuesta llega por 64x, hay que decirle al adaptador que la escuche

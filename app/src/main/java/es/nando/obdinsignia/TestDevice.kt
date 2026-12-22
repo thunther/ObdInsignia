@@ -1,5 +1,6 @@
 package es.nando.obdinsignia
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
@@ -25,7 +26,9 @@ object TestDevice {
             Build.FINGERPRINT.startsWith("generic") ||
             Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")
         // Los emuladores solo se excluyen en la versión de Play: en la de GitHub se usan para probar a mano
-        val result = testLab || (emulator && BuildConfig.FLAVOR == "play")
+        // Pruebas automáticas que tocan la pantalla al azar (monkey)
+        val monkey = try { ActivityManager.isUserAMonkey() } catch (e: Exception) { false }
+        val result = testLab || monkey || (emulator && BuildConfig.FLAVOR == "play")
         cached = result
         return result
     }

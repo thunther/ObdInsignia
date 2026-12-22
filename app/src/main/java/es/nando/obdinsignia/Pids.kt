@@ -106,7 +106,7 @@ object CustomPidStore {
      */
     private val DEFAULTS = listOf(
         CustomPid("Saturación FAP", "7E0", "223275", "A", "%"),
-        CustomPid("Regeneración activa", "7E0", "223274", "A*100/255", "%"),
+        CustomPid("Progreso regeneración", "7E0", "223274", "A*100/255", "%"),   // 0 = sin regenerar; sube hasta 100 % (OPL Monitor, 22/12/2026)
         CustomPid("Km desde regeneración", "7E0", "223277", "A*65536+B*256+C", "km"),
         CustomPid("Km medios entre regen.", "7E0", "223278", "A*65536+B*256+C", "km"),
         CustomPid("Regen. interrumpidas", "7E0", "223047", "A*256+B", ""),
