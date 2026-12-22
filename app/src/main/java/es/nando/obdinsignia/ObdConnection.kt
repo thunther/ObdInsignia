@@ -124,7 +124,9 @@ class ObdConnection(private val device: BluetoothDevice) {
             dicCmd("VT SET_HD 10AC0080")
             send("00010200000000 0")
             dicCmd("AT CAF1")
-            dicBus()
+            // OJO: aquí no se vuelve a poner ATCAF0 (el texto va por ISO-TP). Con CAF0 el cuadro
+            // abría el recuadro pero sin texto (probado en el coche el 22/12/2026)
+            dicBus(caf0 = false)
             dicCmd("VT SET_HD 10B24080")
             send("$payload 0", 3000)
             if (chime) {
@@ -146,8 +148,8 @@ class ObdConnection(private val device: BluetoothDevice) {
         if (r.contains("?")) throw IOException("El adaptador no admite $cmd")
     }
 
-    private fun dicBus() {
-        dicCmd("AT CAF0")
+    private fun dicBus(caf0: Boolean = true) {
+        if (caf0) dicCmd("AT CAF0")
         dicCmd("STPC")
         dicCmd("ST P 64")
         dicCmd("STPO")
