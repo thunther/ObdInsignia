@@ -43,18 +43,50 @@ class ObdConnection(private val device: BluetoothDevice) {
     }
 
     /** Configura el ELM327 y devuelve la descripción del protocolo detectado. */
-    fun initialize(): String {
+    fun initialize(onStep: (String) -> Unit = {}): String {
         send("ATZ", 4000)
         Thread.sleep(500)
-        for (cmd in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATSP0")) {
+        for (cmd in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) {
             send(cmd)
         }
-        val r = send("0100", 10000)
-        if (ObdParser.dataBytes(r, "0100") == null) {
-            throw IOException("La centralita no responde ($r). ¿Está el contacto puesto?")
+        // Primero la búsqueda automática. Algunos ELM327 baratos se quedan «SEARCHING...» sin contestar
+        // o dicen UNABLE TO CONNECT a la primera: entonces se prueban a mano los protocolos CAN
+        // (el 6, CAN 11 bits a 500 kbps, es el de casi todos los coches desde 2008) y otra vez el automático.
+        var last = ""
+        val attempts = listOf("0" to 12000L, "6" to 5000L, "8" to 5000L, "7" to 5000L, "9" to 5000L, "0" to 15000L)
+        for ((i, attempt) in attempts.withIndex()) {
+            val (proto, timeout) = attempt
+            if (i > 0) onStep("Buscando el protocolo del coche (intento ${i + 1} de ${attempts.size})…")
+            try {
+                send("ATSP$proto")
+                last = send("0100", timeout)
+                if (ObdParser.dataBytes(last, "0100") != null) {
+                    currentHeader = null
+                    return send("ATDP")
+                }
+            } catch (e: ObdTimeoutException) {
+                last = "sin respuesta"
+                abortSearch()
+            }
         }
-        currentHeader = null
-        return send("ATDP")
+        throw IOException("La centralita no responde ($last). ¿Está el contacto puesto? " +
+            "Si es un ELM327 barato, desenchúfalo del coche, vuelve a enchufarlo y conecta de nuevo.")
+    }
+
+    /** Corta una búsqueda de protocolo en curso: cualquier carácter la para («STOPPED»). */
+    private fun abortSearch() {
+        val out = output ?: return
+        val inp = input ?: return
+        try {
+            out.write("\r".toByteArray(Charsets.US_ASCII))
+            out.flush()
+            val deadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < deadline) {
+                if (inp.available() > 0) {
+                    if (inp.read() == '>'.code) break
+                } else Thread.sleep(10)
+            }
+        } catch (ignored: IOException) { }
     }
 
     /** Envía un comando OBD a la cabecera indicada y devuelve los bytes de datos (A, B, C…). */

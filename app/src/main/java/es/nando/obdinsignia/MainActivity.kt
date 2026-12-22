@@ -2611,7 +2611,7 @@ class MainActivity : AppCompatActivity() {
                 connection = conn
                 retryObd = false
                 setStatus("Inicializando adaptador…")
-                val protocol = conn.initialize()
+                val protocol = conn.initialize { setStatus(it) }
                 val baroKpa = readNumber(conn, "0133") { it.getOrNull(0)?.toDouble() } ?: 101.3
                 setStatus("Conectado · $protocol")
                 Stats.track("obd_conectado", mapOf("protocolo" to protocol.take(40)))
