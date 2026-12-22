@@ -54,3 +54,5 @@ En MS-CAN con identificadores de 29 bits (`STP 64`). Comandos `VT…` propios de
 El texto se repite cada ~2 s (el cuadro lo borra solo).
 
 Progreso de la regeneración: `223274` = A×100/255 % (OPL lo lee en el DPID `$FE` = 3274 + 3275). Sube de 0 a 100 % en ~7 min; `223275` (saturación) bajó de 80 % a 35 %.
+
+Versión genérica para chips STN con MS-CAN (OBDLink MX+/EX…), **sin probar**: `STPC` · `STP 64` · `STPBR 95238` · `STPO` · `STFAC` · `STFAP 10B26060,1FFFFF00` · `STCFCPC` · `STCFCPA 10B24080,10B26060`, y los mismos mensajes con `AT SH`. Vuelta: `STPC` · `STFAC` · `STCFCPC` · `ATCAF1` · `ATSP6`. En la app solo se activa cuando el usuario confirma con «Probar ahora» que ve el texto (evento `cuadro_dic` → `stn_funciona` / `stn_no_se_ve`).

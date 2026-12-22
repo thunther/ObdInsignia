@@ -105,6 +105,13 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var dicFinalUntil = 0L
     @Volatile private var dicFinalToneDone = true
     private var dicChimed25 = false
+    // Avisos sueltos en el cuadro (temperatura, aceite, km): tienen prioridad sobre la regeneración
+    @Volatile private var dicAlertText: String? = null
+    @Volatile private var dicAlertUntil = 0L
+    @Volatile private var dicAlertChimed = true
+    @Volatile private var dicAlertKind = ""
+    private var dicAlertLast = 0L
+    private var coolantDicArmed = true
     @Volatile private var dicTestText: String? = null
     private var adapterName = ""
     @Volatile private var dtcOpen = false
@@ -2176,6 +2183,9 @@ class MainActivity : AppCompatActivity() {
             beep()
             notifyUser("Posible pinchazo", msg)
             popup("🛞", "Posible pinchazo: rueda $name", "Para en un lugar seguro y revisa la presión", COLOR_RED)
+            // En el cuadro, líneas cortas y sin tildes
+            val short = listOf("delantera izq", "delantera der", "trasera izq", "trasera der")[suspect]
+            dicAlert("pinchazo", "ATENCION\r\nPosible pinchazo\r\nRueda\r\n$short")
             Stats.track("aviso_pinchazo", mapOf("rueda" to name))
             runOnUiThread {
                 AlertDialog.Builder(this)
@@ -2320,6 +2330,7 @@ class MainActivity : AppCompatActivity() {
         val msg = KmCelebration.message(reached)
         Stats.track("km_hito", mapOf("km" to reached))
         KmCelebration.playLevelUp()
+        dicAlert("km_hito", "Felicidades!\r\n$text km")
         runOnUiThread {
             if (inBackground) popup("🏆", "¡$text km!", msg, 0xFFFFC107.toInt())
             else AlertDialog.Builder(this)
@@ -2951,11 +2962,32 @@ class MainActivity : AppCompatActivity() {
         dicTestText?.let {
             dicTestText = null
             val ok = conn.dicText(it, chime = true)
-            Stats.track("cuadro_dic", mapOf("evento" to "prueba", "ok" to ok))
-            runOnUiThread { toast(if (ok) "Mensaje enviado al cuadro. ¿Lo ves en la pantalla central?" else "El adaptador no aceptó el mensaje") }
+            Stats.track("cuadro_dic", mapOf("evento" to "prueba", "ok" to ok, "modo" to conn.dicMode.name.lowercase(), "adaptador" to adapterName.ifEmpty { "?" }))
+            val stn = conn.dicMode == ObdConnection.DicMode.STN || (!ok && conn.dicUnsupported)
+            runOnUiThread {
+                if (ok && stn) askDicSeen() else
+                    toast(if (ok) "Mensaje enviado al cuadro. ¿Lo ves en la pantalla central?" else "El adaptador no aceptó el mensaje")
+            }
             return
         }
         if (!dicEnabled() || !isOpelCar()) return
+        // Con chips STN genéricos solo se usa cuando el usuario ha confirmado que ve el texto
+        if (conn.dicMode == ObdConnection.DicMode.STN && !prefs.getBoolean(KEY_ADAPTER_DIC + currentAdapter, false)) return
+        dicAlertText?.let { alert ->
+            if (now < dicAlertUntil) {
+                if (now - dicAlertLast >= DIC_REFRESH_MS) {
+                    dicAlertLast = now
+                    val chime = !dicAlertChimed
+                    dicAlertChimed = true
+                    val ok = conn.dicText(alert + "\r\n\r\n(nando_OBD2)", chime = chime)
+                    if (chime) Stats.track("cuadro_dic", mapOf("evento" to dicAlertKind, "ok" to ok))
+                }
+                return
+            }
+            dicAlertText = null
+            dicShowing = false   // si hay una regeneración, se vuelve a mostrar enseguida
+            dicLastSent = 0L
+        }
         val p = readings[RegenMonitor.STATUS]?.let { Math.round(it).toInt().coerceIn(0, 100) }
         val text = when {
             regen.active -> "FAP\r\nRegenerando\r\n" + (p?.let { "$it%" } ?: "en curso")
@@ -2979,16 +3011,65 @@ class MainActivity : AppCompatActivity() {
         dicShowing = true
     }
 
+    /**
+     * Aviso en la pantalla del cuadro con pitido (solo vLinker + Opel). Se mantiene [DIC_ALERT_MS]
+     * repitiéndolo, porque el cuadro borra el texto al rato. Solo ASCII: el cuadro no tiene tildes seguras.
+     */
+    private fun dicAlert(kind: String, text: String) {
+        if (connection?.canWriteDic != true || !dicEnabled()) return
+        dicAlertKind = kind
+        dicAlertText = text
+        dicAlertUntil = System.currentTimeMillis() + DIC_ALERT_MS
+        dicAlertChimed = false
+        dicAlertLast = 0L
+    }
+
+    /** Refrigerante por encima de 110 °C: aviso una vez; se rearma al bajar de 105 °C. */
+    private fun checkCoolantDic(temp: Double) {
+        if (temp >= DIC_COOLANT_ALERT_C && coolantDicArmed) {
+            coolantDicArmed = false
+            dicAlert("refrigerante", "ATENCION\r\nRefrigerante\r\n${Math.round(temp)} C\r\nMuy caliente")
+        } else if (temp < DIC_COOLANT_ALERT_C - 5) {
+            coolantDicArmed = true
+        }
+    }
+
+    /** Adaptadores STN sin probar: el usuario dice si ha visto el texto (va a la base de datos de adaptadores). */
+    private fun askDicSeen() {
+        val answer = { seen: Boolean ->
+            prefs.edit().putBoolean(KEY_ADAPTER_DIC + currentAdapter, seen).apply()
+            Stats.track("cuadro_dic", mapOf("evento" to if (seen) "stn_funciona" else "stn_no_se_ve",
+                "adaptador" to adapterName.ifEmpty { "?" }, "chip_stn" to (connection?.stnId ?: "?")))
+            toast(if (seen) "¡Genial! Los avisos en el cuadro quedan activados con este adaptador"
+                else "Gracias. Los avisos en el cuadro quedan desactivados con este adaptador")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("¿Ves el texto en el cuadro?")
+            .setMessage("Se ha enviado «nando_OBD2 · Prueba de mensaje» a la pantalla central del cuadro.\n\n" +
+                "Tu adaptador aún no estaba probado: tu respuesta ayuda a saber con qué adaptadores funciona.")
+            .setPositiveButton("Sí, lo veo") { _, _ -> answer(true) }
+            .setNegativeButton("No sale nada") { _, _ -> answer(false) }
+            .show()
+    }
+
     private fun showDicSettings() {
         val conn = connection
         val vlinker = conn?.canWriteDic == true
-        val msg = "Con un adaptador vLinker en un Opel / Vauxhall, la app escribe en la pantalla central del cuadro " +
-            "el progreso de la regeneración del FAP («FAP · Regenerando 43%»), igual que OPL Monitor.\n\n" +
+        val mode = conn?.dicMode
+        val msg = "Con un adaptador compatible (vLinker, o en prueba chips STN con MS-CAN) en un Opel / Vauxhall, la app escribe en la pantalla central del cuadro " +
+            "el progreso de la regeneración del FAP («FAP · Regenerando 43%»), igual que OPL Monitor, " +
+            "y avisa con pitido si el refrigerante pasa de 110 °C, si salta el aviso de nivel o presión de aceite, " +
+            "si hay un posible pinchazo " +
+            "y cada vez que el coche cumple 50.000 km.\n\n" +
             "Solo se manda un texto a la pantalla: no se cambia ninguna configuración del coche.\n\n" +
             when {
                 conn == null -> "Conecta el adaptador para comprobar si es compatible."
-                vlinker -> "✅ Tu adaptador es compatible (${conn.vtId})."
-                else -> "❌ Tu adaptador no es un vLinker: esta función no está disponible con él."
+                mode == ObdConnection.DicMode.VLINKER -> "✅ Tu adaptador es compatible (${conn.vtId})."
+                mode == ObdConnection.DicMode.STN -> "🟡 Tu adaptador tiene chip STN (${conn.stnId}) y puede ser compatible " +
+                    "(OBDLink MX+, EX…), pero aún no se ha probado en un coche. Pulsa «Probar ahora»: si ves el texto en el cuadro, funciona."
+                conn.dicUnsupported -> "❌ Tu adaptador ha rechazado los comandos del cuadro: no es compatible."
+                else -> "❌ Tu adaptador no puede cambiar al bus del cuadro (MS-CAN) por sí solo. " +
+                    "Funciona con vLinker y, en prueba, con adaptadores de chip STN con MS-CAN (OBDLink MX+, EX…)."
             }
         AlertDialog.Builder(this)
             .setTitle("Avisos en el cuadro del coche")
@@ -3042,6 +3123,7 @@ class MainActivity : AppCompatActivity() {
             "descripcion" to conn.deviceDesc.ifEmpty { "?" },
             "chip_stn" to conn.stnId.ifEmpty { "no" },
             "vlinker" to conn.vtId.ifEmpty { "no" },
+            "cuadro" to conn.dicMode.name.lowercase(),
             "protocolo" to conn.protocolNum.ifEmpty { "?" },
             "intento" to conn.initAttempt,
             "lectura_rapida" to fastVerdict(),
@@ -3208,6 +3290,7 @@ class MainActivity : AppCompatActivity() {
                 showHint("coolant", coolantHint(coolantNow))
             }
             if (coolantNow != null) {
+                checkCoolantDic(coolantNow)
                 coolantStageMessage(coolantNow)
                 if (nowMs - lastCoolantRead >= 120_000) checkThermostat(coolantNow, rpmNow)
                 else if (coolantNow > 75) thermoReached75 = true
@@ -3831,6 +3914,8 @@ class MainActivity : AppCompatActivity() {
         // Aviso de aceite: pitido (y notificación si la app está en segundo plano)
         if (state == Lamp.ALERT && !wasAlert && (view === lampOilPressure || view === lampOilLevel)) {
             beep()
+            if (view === lampOilPressure) dicAlert("presion_aceite", "ATENCION\r\nPresion de\r\naceite baja\r\nPara el motor")
+            else dicAlert("nivel_aceite", "ATENCION\r\nNivel de\r\naceite bajo\r\nRevisalo")
             if (inBackground) {
                 notifyUser("⚠ $label", "Revisa el aceite del motor lo antes posible.")
                 popup("🛢️", "⚠ $label", "Revisa el aceite del motor lo antes posible", COLOR_RED)
@@ -4638,9 +4723,12 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_BG_WATCH = "background_watch"
         private const val KEY_FAST_READ = "fast_read"
         private const val KEY_DIC = "dic_messages"
+        private const val KEY_ADAPTER_DIC = "adapter_dic_"
         private const val MENU_DIC = 31
         private const val DIC_REFRESH_MS = 2500L
         private const val DIC_FINAL_MS = 12_000L
+        private const val DIC_ALERT_MS = 15_000L
+        private const val DIC_COOLANT_ALERT_C = 110.0
         private const val KEY_ADAPTER_PROTO = "adapter_proto_"
         private const val KEY_ADAPTER_FAST = "adapter_fast_"
         private const val MENU_FAST_READ = 30

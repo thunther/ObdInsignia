@@ -56,8 +56,26 @@ class ObdConnection(private val device: BluetoothDevice) {
     var vtId = ""              // VTI: solo los vLinker («vLinker MC v2.2.92»)
         private set
 
-    /** Los vLinker pueden escribir textos en la pantalla del cuadro (DIC) de los Opel por GMLAN. */
-    val canWriteDic get() = vtId.contains("vLinker", ignoreCase = true)
+    /**
+     * Cómo se escribe en la pantalla del cuadro (DIC) de los Opel:
+     *  - VLINKER: comandos VT propios del vLinker, copiados de OPL Monitor y probados en el coche.
+     *  - STN: comandos STN estándar (OBDLink MX+/EX y otros chips STN con MS-CAN). En prueba:
+     *    si el adaptador rechaza algún comando se marca como no compatible para esta conexión.
+     *  - NONE: ELM327 y clones, que no pueden cambiar de bus por software.
+     */
+    enum class DicMode { NONE, VLINKER, STN }
+
+    /** El chip STN rechazó algún comando del cuadro: no se vuelve a intentar en esta conexión. */
+    @Volatile var dicUnsupported = false
+        private set
+
+    val dicMode: DicMode get() = when {
+        vtId.contains("vLinker", ignoreCase = true) -> DicMode.VLINKER
+        stnId.contains("STN", ignoreCase = true) && !dicUnsupported -> DicMode.STN
+        else -> DicMode.NONE
+    }
+
+    val canWriteDic get() = dicMode != DicMode.NONE
 
     /** Tras escribir en el cuadro el adaptador queda filtrando solo el motor (7E8): hay que reiniciarlo para otros módulos. */
     private var dicDirty = false
@@ -77,6 +95,7 @@ class ObdConnection(private val device: BluetoothDevice) {
         stnId = infoQuery("STI")
         vtId = if (stnId.isNotEmpty()) infoQuery("VTI") else ""
         dicDirty = false
+        dicUnsupported = false
         // Primero la búsqueda automática. Algunos ELM327 baratos se quedan «SEARCHING...» sin contestar
         // o dicen UNABLE TO CONNECT a la primera: entonces se prueban a mano los protocolos CAN
         // (el 6, CAN 11 bits a 500 kbps, es el de casi todos los coches desde 2008) y otra vez el automático.
@@ -112,9 +131,55 @@ class ObdConnection(private val device: BluetoothDevice) {
     /** Escribe [text] (líneas separadas por \r\n) en la pantalla central del cuadro. */
     @Synchronized
     fun dicText(text: String, chime: Boolean = false): Boolean {
-        if (!canWriteDic) return false
         val bytes = text.toByteArray(Charsets.ISO_8859_1).take(60)
         val payload = "0201020200" + bytes.joinToString("") { String.format("%02X", it.toInt() and 0xFF) }
+        return when (dicMode) {
+            DicMode.VLINKER -> dicTextVlinker(payload, chime)
+            DicMode.STN -> dicTextStn(payload, chime)
+            DicMode.NONE -> false
+        }
+    }
+
+    /**
+     * Misma secuencia con comandos STN genéricos (sin probar todavía en un coche):
+     * STP 64 = MS-CAN 29 bits, STPBR 95238 = velocidad del bus de confort de Opel,
+     * STFAP = filtro de recepción, STCFCPA = control de flujo ISO-TP.
+     */
+    private fun dicTextStn(payload: String, chime: Boolean): Boolean {
+        var ok = false
+        try {
+            dicCmd("AT CAF0")
+            dicCmd("STPC")
+            dicCmd("STP 64")
+            dicCmd("STPBR 95238")
+            dicCmd("STPO")
+            dicCmd("STFAC")
+            dicCmd("STFAP 10B26060,1FFFFF00")
+            dicCmd("STCFCPC")
+            dicCmd("STCFCPA 10B24080,10B26060")
+            dicCmd("AT SH 10AC0080")
+            send("00010200000000 0")
+            dicCmd("AT CAF1")
+            dicCmd("AT SH 10B24080")
+            send("$payload 0", 3000)
+            if (chime) {
+                dicCmd("AT CAF0")
+                dicCmd("AT SH 10400080")
+                send("040C02FFFF 0")
+            }
+            ok = true
+        } catch (e: IOException) {
+            if (e !is ObdTimeoutException) dicUnsupported = true   // rechazó un comando («?»)
+        } finally {
+            // Vuelta al motor: se quitan filtros y control de flujo y se recupera el protocolo de siempre
+            for (cmd in listOf("STPC", "STFAC", "STCFCPC", "AT CAF1", "ATSP" + protocolNum.ifEmpty { "0" })) sendQuiet(cmd)
+            clearFilterCmd = null
+            currentHeader = null
+        }
+        return ok
+    }
+
+    private fun dicTextVlinker(payload: String, chime: Boolean): Boolean {
         return try {
             dicBus()
             dicCmd("VTSET_FM 10B26060,1FFFFF00")
