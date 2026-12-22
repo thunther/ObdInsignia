@@ -42,18 +42,37 @@ class ObdConnection(private val device: BluetoothDevice) {
         output = s.outputStream
     }
 
-    /** Configura el ELM327 y devuelve la descripción del protocolo detectado. */
-    fun initialize(onStep: (String) -> Unit = {}): String {
-        send("ATZ", 4000)
+    /** Lo que se sabe del adaptador tras conectar (para la base de datos de adaptadores). */
+    var elmVersion = ""        // «ELM327 v1.5», «ELM327 v2.2»…
+        private set
+    var deviceDesc = ""        // AT@1: descripción que pone el fabricante
+        private set
+    var stnId = ""             // STI: solo los chips STN (vLinker, OBDLink…); los clones dicen «?»
+        private set
+    var protocolNum = ""       // ATDPN sin la «A» de automático: «6» = CAN 11 bits 500 kbps
+        private set
+    var initAttempt = 0        // en qué intento se encontró el protocolo (1 = a la primera)
+        private set
+
+    /**
+     * Configura el ELM327 y devuelve la descripción del protocolo detectado.
+     * [preferredProtocol]: el que funcionó la última vez con este adaptador, se prueba primero.
+     */
+    fun initialize(preferredProtocol: String? = null, onStep: (String) -> Unit = {}): String {
+        val atz = send("ATZ", 4000)
+        elmVersion = Regex("""ELM327\s*v?[0-9.]+""", RegexOption.IGNORE_CASE).find(atz)?.value ?: atz.trim().take(30)
         Thread.sleep(500)
         for (cmd in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) {
             send(cmd)
         }
+        deviceDesc = infoQuery("AT@1")
+        stnId = infoQuery("STI")
         // Primero la búsqueda automática. Algunos ELM327 baratos se quedan «SEARCHING...» sin contestar
         // o dicen UNABLE TO CONNECT a la primera: entonces se prueban a mano los protocolos CAN
         // (el 6, CAN 11 bits a 500 kbps, es el de casi todos los coches desde 2008) y otra vez el automático.
         var last = ""
-        val attempts = listOf("0" to 12000L, "6" to 5000L, "8" to 5000L, "7" to 5000L, "9" to 5000L, "0" to 15000L)
+        val attempts = (if (preferredProtocol != null && preferredProtocol != "0") listOf(preferredProtocol to 5000L) else emptyList()) +
+            listOf("0" to 12000L, "6" to 5000L, "8" to 5000L, "7" to 5000L, "9" to 5000L, "0" to 15000L)
         for ((i, attempt) in attempts.withIndex()) {
             val (proto, timeout) = attempt
             if (i > 0) onStep("Buscando el protocolo del coche (intento ${i + 1} de ${attempts.size})…")
@@ -62,6 +81,8 @@ class ObdConnection(private val device: BluetoothDevice) {
                 last = send("0100", timeout)
                 if (ObdParser.dataBytes(last, "0100") != null) {
                     currentHeader = null
+                    initAttempt = i + 1
+                    protocolNum = infoQuery("ATDPN").removePrefix("A").take(2)
                     return send("ATDP")
                 }
             } catch (e: ObdTimeoutException) {
@@ -71,6 +92,13 @@ class ObdConnection(private val device: BluetoothDevice) {
         }
         throw IOException("La centralita no responde ($last). ¿Está el contacto puesto? " +
             "Si es un ELM327 barato, desenchúfalo del coche, vuelve a enchufarlo y conecta de nuevo.")
+    }
+
+    /** Pregunta informativa: vacío si el adaptador no la entiende. */
+    private fun infoQuery(cmd: String): String = try {
+        send(cmd).trim().takeUnless { it.isEmpty() || it.contains("?") || it.uppercase() == "OK" }?.take(40) ?: ""
+    } catch (e: ObdTimeoutException) {
+        ""
     }
 
     /** Corta una búsqueda de protocolo en curso: cualquier carácter la para («STOPPED»). */
@@ -186,7 +214,7 @@ class ObdConnection(private val device: BluetoothDevice) {
     /**
      * Vuelve a escuchar todas las respuestas tras haber filtrado una dirección (ATCRA xxx).
      * Muchos ELM327 chinos («v1.5») no entienden «ATCRA» sin dirección y contestan «?»: el filtro
-     * se quedaba puesto (p. ej. en el ABS) y a partir de ahí todo daba NO DATA. Se prueba ATCRA,
+     * se quedaba puesto (p. ej. en el ABS) y a partir de ahí cualquier petición daba NO DATA. Se prueba ATCRA,
      * luego ATAR y, si no, máscara y filtro a cero (ATCM000 + ATCF000, que existen desde la v1.0).
      */
     @Synchronized

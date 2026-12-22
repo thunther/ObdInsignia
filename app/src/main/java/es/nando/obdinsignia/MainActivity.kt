@@ -97,6 +97,8 @@ class MainActivity : AppCompatActivity() {
     private var fastFaults = 0
     private var fastBrokenSession = false
     private var fastVerdictShown = false
+    private var currentAdapter = ""     // dirección Bluetooth del adaptador conectado
+    private var adapterName = ""
     @Volatile private var dtcOpen = false
     @Volatile private var scannerOpen = false
     @Volatile private var modulesOpen = false
@@ -538,6 +540,7 @@ class MainActivity : AppCompatActivity() {
             list.add(TileDef(c.key, c.name, gaugeSpec(c.key, c.command)?.unit ?: c.unit, c, homeOf(c.key, customHome(c))))
         }
         for (p in StandardPids.ALL) {
+            if (duplicatedStd(p.key)) continue
             val unit = when (p.key) {
                 "rpm" -> "rpm · 0–$rpmMax"
                 "coolant" -> "°C"
@@ -1469,6 +1472,14 @@ class MainActivity : AppCompatActivity() {
     private fun pidId(c: CustomPid) = c.header + c.command
 
     private fun isUnsupported(c: CustomPid) = pidId(c) in unsupported
+
+    /**
+     * PID estándar que repiten un dato de marca ya presente: en el Insignia el 017C (entrada del FAP)
+     * es la misma sonda que el 22303A (temperatura de escape), comprobado el 22/12/2026.
+     * Solo se muestra el estándar si el de marca no responde (otros coches).
+     */
+    private fun duplicatedStd(key: String) = key == "dpf_temp" &&
+        customPids.any { it.command == "22303A" && !isUnsupported(it) && !hiddenByVehicle(it) }
 
     /**
      * Cuenta los N/D de cada PID. Solo cuenta si en esa vuelta el coche sí respondió a otros datos
@@ -2611,10 +2622,14 @@ class MainActivity : AppCompatActivity() {
                 connection = conn
                 retryObd = false
                 setStatus("Inicializando adaptador…")
-                val protocol = conn.initialize { setStatus(it) }
+                val protocol = conn.initialize(prefs.getString(KEY_ADAPTER_PROTO + device.address, null)) { setStatus(it) }
+                currentAdapter = device.address
+                adapterName = adapterNameOf(device)
+                if (conn.protocolNum.isNotEmpty()) prefs.edit().putString(KEY_ADAPTER_PROTO + device.address, conn.protocolNum).apply()
                 val baroKpa = readNumber(conn, "0133") { it.getOrNull(0)?.toDouble() } ?: 101.3
                 setStatus("Conectado · $protocol")
                 Stats.track("obd_conectado", mapOf("protocolo" to protocol.take(40)))
+                trackAdapter(conn, "conectado")
                 thermoReached75 = false
                 tire.resetTrip()
                 coolantStage = -1
@@ -2906,8 +2921,38 @@ class MainActivity : AppCompatActivity() {
     private fun resetFastStats() {
         fastGood = 0
         fastFaults = 0
-        fastBrokenSession = false
-        fastVerdictShown = false
+        // Si con este adaptador ya se vio que falla, ni se intenta (se puede volver a probar desde el menú)
+        fastBrokenSession = prefs.getString(KEY_ADAPTER_FAST + currentAdapter, null) == "fallo"
+        fastVerdictShown = fastBrokenSession
+    }
+
+    /** Resultado de la lectura rápida con el adaptador conectado: «ok», «fallo» o «sin probar». */
+    private fun fastVerdict() = prefs.getString(KEY_ADAPTER_FAST + currentAdapter, null) ?: "sin probar"
+
+    @SuppressLint("MissingPermission")
+    private fun adapterNameOf(device: BluetoothDevice): String = try {
+        device.name.orEmpty()
+    } catch (e: SecurityException) {
+        ""
+    }.take(30)
+
+    /**
+     * Base de datos de adaptadores: modelo, chip y qué admite, para que en el futuro la app
+     * pueda arrancar directamente con la configuración adecuada para cada uno.
+     * No se envía la dirección Bluetooth, solo el nombre del modelo.
+     */
+    private fun trackAdapter(conn: ObdConnection, event: String) {
+        Stats.track("adaptador", mapOf(
+            "evento" to event,
+            "nombre_bt" to adapterName.ifEmpty { "?" },
+            "elm" to conn.elmVersion.ifEmpty { "?" },
+            "descripcion" to conn.deviceDesc.ifEmpty { "?" },
+            "chip_stn" to conn.stnId.ifEmpty { "no" },
+            "protocolo" to conn.protocolNum.ifEmpty { "?" },
+            "intento" to conn.initAttempt,
+            "lectura_rapida" to fastVerdict(),
+            "modelo" to "${adapterName.ifEmpty { "?" }} · ${conn.elmVersion.ifEmpty { "?" }}".take(60)
+        ))
     }
 
     private fun toggleFastRead() {
@@ -2923,7 +2968,10 @@ class MainActivity : AppCompatActivity() {
                 "La app lo comprueba sola: si ve fallos vuelve al modo normal y te propone desactivarla. " +
                 "Ningún dato se pierde: lo que no llegue se vuelve a pedir uno a uno.")
             .setPositiveButton("Activar") { _, _ ->
-                prefs.edit().putBoolean(KEY_FAST_READ, true).apply()
+                // Al activarla a mano se vuelve a probar con todos los adaptadores
+                val editor = prefs.edit().putBoolean(KEY_FAST_READ, true)
+                prefs.all.keys.filter { it.startsWith(KEY_ADAPTER_FAST) }.forEach { editor.remove(it) }
+                editor.apply()
                 resetFastStats()
                 Stats.track("lectura_rapida", mapOf("estado" to "activada"))
                 toast("Lectura rápida activada")
@@ -2961,6 +3009,8 @@ class MainActivity : AppCompatActivity() {
         if (fastFaults >= 3 && fastFaults * 4 >= total) {
             fastBrokenSession = true
             fastVerdictShown = true
+            prefs.edit().putString(KEY_ADAPTER_FAST + currentAdapter, "fallo").apply()
+            connection?.let { trackAdapter(it, "lectura_rapida") }
             Stats.track("lectura_rapida", mapOf("estado" to "fallos", "ok" to fastGood, "fallos" to fastFaults))
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
@@ -2973,11 +3023,15 @@ class MainActivity : AppCompatActivity() {
                         prefs.edit().putBoolean(KEY_FAST_READ, false).apply()
                         toast("Lectura rápida desactivada")
                     }
-                    .setNegativeButton("Probar en la próxima conexión", null)
+                    .setNegativeButton("Probar en la próxima conexión") { _, _ ->
+                        prefs.edit().remove(KEY_ADAPTER_FAST + currentAdapter).apply()
+                    }
                     .show()
             }
         } else if (fastFaults == 0 && fastGood >= 30) {
             fastVerdictShown = true
+            prefs.edit().putString(KEY_ADAPTER_FAST + currentAdapter, "ok").apply()
+            connection?.let { trackAdapter(it, "lectura_rapida") }
             Stats.track("lectura_rapida", mapOf("estado" to "funciona", "ok" to fastGood))
             runOnUiThread { toast("⚡ Lectura rápida comprobada: funciona bien con tu coche y adaptador") }
         }
@@ -3014,11 +3068,11 @@ class MainActivity : AppCompatActivity() {
             var coolantNow: Double? = null
             var rpmNow: Double? = null
             val wanted = StandardPids.ALL.filter {
-                isVisible(it.key, stdHome(it.key)) && !(it.key == "rpm" && carRpmFresh())
+                isVisible(it.key, stdHome(it.key)) && !(it.key == "rpm" && carRpmFresh()) && !duplicatedStd(it.key)
             }
             val (fastBytes, fastTried) = fastPrefetch(conn, wanted)
             for (p in StandardPids.ALL) {
-                if (!isVisible(p.key, stdHome(p.key))) continue
+                if (!isVisible(p.key, stdHome(p.key)) || duplicatedStd(p.key)) continue
                 if (p.key == "rpm" && carRpmFresh()) {
                     // Las RPM ya llegan de la caja CANbus de la pantalla: no hace falta pedirlas al OBD
                     rpmNow = car.rpm?.toDouble()
@@ -4483,6 +4537,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_DETECTED_YEAR = "detected_year"
         private const val KEY_BG_WATCH = "background_watch"
         private const val KEY_FAST_READ = "fast_read"
+        private const val KEY_ADAPTER_PROTO = "adapter_proto_"
+        private const val KEY_ADAPTER_FAST = "adapter_fast_"
         private const val MENU_FAST_READ = 30
         private const val MENU_STATS = 13
 
