@@ -88,18 +88,24 @@ if (@file_put_contents(REG_DIR . "/$nombre", $cabecera . $body) === false) {
 $aviso = "Nuevo registro de nando_OBD2\nNota: $nota\nPantalla: $modelo\nVersión: $ver\nInstalación: $inst\n" .
     "Tamaño: " . round(strlen($body) / 1024) . " KB\n\nVer: https://" . ($_SERVER['HTTP_HOST'] ?? 'www.carballino.tv') .
     dirname($_SERVER['SCRIPT_NAME']) . "/ver.php";
+$diag = isset($simulado) && isset($_GET['diag']);
 if (defined('NOTIFY_EMAIL') && NOTIFY_EMAIL !== '') {
     $from = defined('NOTIFY_FROM') ? NOTIFY_FROM : 'obd@' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
-    @mail(NOTIFY_EMAIL, "=?UTF-8?B?" . base64_encode("nando_OBD2: registro nuevo ($nota)") . "?=", $aviso,
-        "From: nando_OBD2 <$from>\r\nContent-Type: text/plain; charset=utf-8");
-}
+    $ok = @mail(NOTIFY_EMAIL, "=?UTF-8?B?" . base64_encode("nando_OBD2: registro nuevo ($nota)") . "?=", $aviso,
+        "From: nando_OBD2 <$from>\r\nContent-Type: text/plain; charset=utf-8", "-f$from");
+    if ($diag) echo "Correo: " . ($ok ? "entregado al servidor de correo (si no llega, mira el spam)" : "FALLA mail()") . "\n";
+} elseif ($diag) echo "Correo: no configurado (NOTIFY_EMAIL vacío)\n";
 if (defined('NTFY_TOPIC') && NTFY_TOPIC !== '') {
-    @file_get_contents('https://ntfy.sh/' . rawurlencode(NTFY_TOPIC), false, stream_context_create(['http' => [
-        'method' => 'POST', 'timeout' => 5,
-        'header' => "Title: nando_OBD2: registro nuevo\r\nTags: car\r\nContent-Type: text/plain; charset=utf-8",
-        'content' => $aviso,
-    ]]));
-}
+    // En un hosting compartido muchas webs salen por la misma IP y ntfy.sh corta por IP
+    // («429 Too Many Requests»). Con un token de una cuenta gratuita de ntfy.sh el límite es por usuario.
+    $cab = "Title: nando_OBD2: registro nuevo\r\nTags: car\r\nContent-Type: text/plain; charset=utf-8";
+    if (defined('NTFY_TOKEN') && NTFY_TOKEN !== '') $cab .= "\r\nAuthorization: Bearer " . NTFY_TOKEN;
+    $ctx = stream_context_create(['http' => ['method' => 'POST', 'timeout' => 5, 'ignore_errors' => true,
+        'header' => $cab, 'content' => $aviso]]);
+    @file_get_contents('https://ntfy.sh/' . rawurlencode(NTFY_TOPIC), false, $ctx);
+    $estado = $http_response_header[0] ?? 'sin respuesta';
+    if ($diag) echo "ntfy: $estado" . (str_contains($estado, '429') ? " → pon NTFY_TOKEN en config.php" : '') . "\n";
+} elseif ($diag) echo "ntfy: no configurado (NTFY_TOPIC vacío)\n";
 
 // Mantener como mucho MAX_FILES registros
 $todos = glob(REG_DIR . '/*.txt') ?: [];

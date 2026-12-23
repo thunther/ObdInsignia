@@ -382,27 +382,31 @@ class MainActivity : AppCompatActivity() {
         val moreButton = findViewById<Button>(R.id.btnMore)
         moreButton.setOnClickListener {
             PopupMenu(this, moreButton).apply {
-                menu.add(0, MENU_CONSOLE, 0, "Consola")
-                menu.add(0, MENU_ADD_PID, 1, "Añadir PID")
-                menu.add(0, MENU_SCANNER, 2, "Escáner de PIDs")
-                menu.add(0, MENU_VEHICLE, 3, "Ajustes del vehículo")
-                menu.add(0, MENU_VIN, 3, "Datos del vehículo (VIN)")
-                menu.add(0, MENU_IMPORT, 5, "Importar / exportar PIDs")
-                menu.add(0, MENU_CANDIDATES, 5, "Valores detectados (ayúdame a identificarlos)")
-                if (Stats.available) menu.add(0, MENU_STATS, 8,
-                    "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
-                menu.add(0, MENU_CAN_LOG, 10, if (canbusRunning) "Registro CAN: ayúdame a mejorar la app" else "Registro CAN (modo prueba)")
-                menu.add(0, MENU_OBD_PAUSE, 9,
+                // Submenús para que la lista no sea tan larga
+                menu.addSubMenu(0, MENU_GROUP_VEHICLE, 0, "Vehículo y herramientas  ›").apply {
+                    add(0, MENU_VEHICLE, 0, "Ajustes del vehículo")
+                    add(0, MENU_VIN, 1, "Datos del vehículo (VIN)")
+                    add(0, MENU_DIC, 2, "Avisos en el cuadro del coche: " + if (dicEnabled()) "ACTIVADOS" else "desactivados")
+                    add(0, MENU_IMPORT, 3, "Importar / exportar PIDs")
+                    add(0, MENU_CONSOLE, 4, "Consola")
+                }
+                menu.addSubMenu(0, MENU_GROUP_IMPROVE, 1, "Mejorar la aplicación  ›").apply {
+                    add(0, MENU_SCANNER, 0, "Escáner de PIDs")
+                    add(0, MENU_CANDIDATES, 1, "Valores detectados (ayúdame a identificarlos)")
+                    add(0, MENU_CAN_LOG, 2, if (canbusRunning) "Registro CAN: ayúdame a mejorar la app" else "Registro CAN (modo prueba)")
+                }
+                menu.add(0, MENU_ADD_PID, 2, "Añadir PID")
+                menu.add(0, MENU_OBD_PAUSE, 3,
                     if (ObdPause.isPaused(this@MainActivity)) "Reanudar OBD (libre hasta las ${ObdPause.untilText(this@MainActivity)})"
                     else "Liberar OBD ${ObdPause.MINUTES} min (para otra app)")
-                menu.add(0, MENU_DIC, 9,
-                    "Avisos en el cuadro del coche: " + if (dicEnabled()) "ACTIVADOS" else "desactivados")
-                menu.add(0, MENU_FAST_READ, 9,
+                menu.add(0, MENU_FAST_READ, 4,
                     "Lectura rápida (prueba): " + if (fastReadEnabled()) "ACTIVADA" else "desactivada")
-                menu.add(0, MENU_BG_WATCH, 9,
+                menu.add(0, MENU_BG_WATCH, 5,
                     "Vigilar en segundo plano: " + if (backgroundWatchEnabled()) "ACTIVADO" else "desactivado")
+                if (Stats.available) menu.add(0, MENU_STATS, 6,
+                    "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
                 if (unsupported.isNotEmpty()) {
-                    menu.add(0, MENU_SHOW_HIDDEN, 6, "Mostrar datos ocultos (${unsupported.size} sin respuesta)")
+                    menu.add(0, MENU_SHOW_HIDDEN, 7, "Mostrar datos ocultos (${unsupported.size} sin respuesta)")
                 }
                 setOnMenuItemClickListener { item ->
                     when (item.itemId) {
@@ -448,7 +452,8 @@ class MainActivity : AppCompatActivity() {
                         }
                         MENU_SHOW_HIDDEN -> resetUnsupported()
                     }
-                    true
+                    // Los títulos de submenú no se consumen: así Android abre el submenú
+                    item.itemId != MENU_GROUP_VEHICLE && item.itemId != MENU_GROUP_IMPROVE
                 }
                 show()
             }
@@ -4166,22 +4171,26 @@ class MainActivity : AppCompatActivity() {
      * Con las estadísticas aceptadas se envía solo (avisando); si no, se pregunta antes.
      */
     private fun offerScanUpload(off: Map<Int, IntArray>, on: Map<Int, IntArray>) {
-        val newDids = off.keys.filter { did ->
+        val unknown = off.keys.filter { did ->
             val cmd = PidScanner.command(did)
             CustomPidStore.known("7E0", cmd) == null && customPids.none { it.command.equals(cmd, true) }
         }
+        // Solo cuentan como «nuevos» los que cambian entre motor parado y en marcha: los fijos
+        // (ceros, FF, configuración) no ayudan a identificar nada. Siguen yendo en la tabla completa.
+        val newDids = unknown.filter { did -> on[did]?.let { !it.contentEquals(off[did]) } ?: false }
         if (newDids.isEmpty()) return
         val address = prefs.getString("last_device", null)
         val info = address?.let { prefs.getString(KEY_VIN_PREFIX + it, null) }?.takeIf { it.isNotEmpty() }?.let { Vin.decode(it) }
         val car = prefs.getString(KEY_DETECTED_CAR, null)?.takeIf { it.isNotBlank() } ?: info?.make ?: "?"
         val year = prefs.getString(KEY_DETECTED_YEAR, null)?.takeIf { it.isNotBlank() } ?: info?.modelYear?.toString() ?: "?"
         val log = buildString {
-            append("ESCÁNER DE PIDs · ${newDids.size} datos nuevos de ${off.size} que responden\n")
+            append("ESCÁNER DE PIDs · ${newDids.size} datos nuevos que cambian con el motor en marcha · ")
+            append("${unknown.size - newDids.size} desconocidos fijos · ${off.size} responden\n")
             append("Coche: $car · Año: $year\n")
             // Nunca el bastidor completo: solo fabricante y código de modelo
             info?.let { append("VIN (sin número de serie): ${it.vin.take(8)} · ${it.make}\n") }
             append("Dispositivo: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n")
-            append("Nuevos: ").append(newDids.joinToString(", ") { PidScanner.command(it) }).append("\n\n")
+            append("Nuevos (cambian): ").append(newDids.joinToString(", ") { PidScanner.command(it) }).append("\n\n")
             append(PidScanner.report(off, on))
         }
         val note = "Escáner · ${newDids.size} nuevos · $car $year".trim()
@@ -4725,6 +4734,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_DIC = "dic_messages"
         private const val KEY_ADAPTER_DIC = "adapter_dic_"
         private const val MENU_DIC = 31
+        private const val MENU_GROUP_VEHICLE = 40
+        private const val MENU_GROUP_IMPROVE = 41
         private const val DIC_REFRESH_MS = 2500L
         private const val DIC_FINAL_MS = 12_000L
         private const val DIC_ALERT_MS = 15_000L

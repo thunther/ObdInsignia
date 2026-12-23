@@ -18,3 +18,6 @@ const MAX_FILES = 500;       // se borran los más antiguos al pasar de aquí
 const NOTIFY_EMAIL = '';              // tu correo: te llega un email por cada registro
 const NOTIFY_FROM = 'obd@carballino.tv'; // remitente (mejor una dirección del propio dominio)
 const NTFY_TOPIC = '';                // aviso al móvil con la app ntfy (nombre de tema largo y difícil de adivinar)
+// Token de una cuenta gratuita de ntfy.sh (Account → Access tokens, empieza por «tk_»).
+// Necesario en hostings compartidos: sin él ntfy.sh corta por IP con «429 Too Many Requests».
+const NTFY_TOKEN = '';
