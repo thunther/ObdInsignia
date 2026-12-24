@@ -246,12 +246,6 @@ class ObdConnection(private val device: BluetoothDevice) {
         currentHeader = null
     }
 
-    companion object {
-        /** Longitud máxima del texto del cuadro (bytes) y de cada línea (caracteres). */
-        const val DIC_MAX_BYTES = 48
-        const val DIC_MAX_LINE = 13
-    }
-
     /** Pregunta informativa: vacío si el adaptador no la entiende. */
     private fun infoQuery(cmd: String): String = try {
         send(cmd).trim().takeUnless { it.isEmpty() || it.contains("?") || it.uppercase() == "OK" }?.take(40) ?: ""
@@ -539,6 +533,9 @@ class ObdConnection(private val device: BluetoothDevice) {
             .joinToString("\n")
 
     companion object {
+        /** Longitud máxima del texto del cuadro (bytes) y de cada línea (caracteres). */
+        const val DIC_MAX_BYTES = 48
+        const val DIC_MAX_LINE = 13
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 }
