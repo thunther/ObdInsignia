@@ -34,6 +34,23 @@ if (isset($_GET['diag']) && hash_equals(UPLOAD_KEY, (string)$_GET['diag'])) {
     echo "Prueba de escritura: " . ($t ? 'OK' : 'FALLA') . "\n";
     @unlink("$d/.prueba");
     $e = error_get_last(); if ($e) echo "Último error: " . $e['message'] . "\n";
+    // subir.php?diag=CLAVE&telegram=1 muestra el número de chat de Telegram (escribe antes algo a tu bot)
+    if (isset($_GET['telegram'])) {
+        if (!defined('TELEGRAM_BOT_TOKEN') || TELEGRAM_BOT_TOKEN === '') exit("\nTelegram: falta TELEGRAM_BOT_TOKEN en config.php\n");
+        $r = @file_get_contents('https://api.telegram.org/bot' . TELEGRAM_BOT_TOKEN . '/getUpdates',
+            false, stream_context_create(['http' => ['timeout' => 8, 'ignore_errors' => true]]));
+        $j = json_decode((string)$r, true);
+        if (!($j['ok'] ?? false)) exit("\nTelegram: el token no vale (" . ($j['description'] ?? 'sin respuesta') . ")\n");
+        $ids = [];
+        foreach ($j['result'] ?? [] as $u) {
+            $c = $u['message']['chat'] ?? null;
+            if ($c) $ids[$c['id']] = trim(($c['first_name'] ?? '') . ' ' . ($c['username'] ?? ''));
+        }
+        if (!$ids) exit("\nTelegram: el bot funciona, pero aún no tiene mensajes. Escríbele «hola» en Telegram y recarga.\n");
+        echo "\nPon en config.php:\n";
+        foreach ($ids as $id => $quien) echo "const TELEGRAM_CHAT_ID = '$id';   // $quien\n";
+        exit;
+    }
     if (!isset($_GET['simular'])) exit;
     // subir.php?diag=CLAVE&simular=1 hace un envío de prueba completo sin la app
     echo "\nSimulando envío…\n";
@@ -106,6 +123,16 @@ if (defined('NTFY_TOPIC') && NTFY_TOPIC !== '') {
     $estado = $http_response_header[0] ?? 'sin respuesta';
     if ($diag) echo "ntfy: $estado" . (str_contains($estado, '429') ? " → pon NTFY_TOKEN en config.php" : '') . "\n";
 } elseif ($diag) echo "ntfy: no configurado (NTFY_TOPIC vacío)\n";
+// Aviso por Telegram: no tiene el límite por IP compartida de ntfy.sh
+if (defined('TELEGRAM_BOT_TOKEN') && TELEGRAM_BOT_TOKEN !== '' && defined('TELEGRAM_CHAT_ID') && TELEGRAM_CHAT_ID !== '') {
+    $r = @file_get_contents('https://api.telegram.org/bot' . TELEGRAM_BOT_TOKEN . '/sendMessage', false,
+        stream_context_create(['http' => ['method' => 'POST', 'timeout' => 5, 'ignore_errors' => true,
+            'header' => "Content-Type: application/x-www-form-urlencoded",
+            'content' => http_build_query(['chat_id' => TELEGRAM_CHAT_ID, 'text' => "🚗 $aviso",
+                'disable_web_page_preview' => 'true'])]]));
+    $j = json_decode((string)$r, true);
+    if ($diag) echo "Telegram: " . (($j['ok'] ?? false) ? "enviado ✔" : "FALLA (" . ($j['description'] ?? 'sin respuesta') . ")") . "\n";
+} elseif ($diag) echo "Telegram: no configurado (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID vacíos)\n";
 
 // Mantener como mucho MAX_FILES registros
 $todos = glob(REG_DIR . '/*.txt') ?: [];

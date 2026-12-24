@@ -112,6 +112,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var dicAlertKind = ""
     private var dicAlertLast = 0L
     private var coolantDicArmed = true
+    // Aviso de embrague pisado en paradas largas (solo cambio manual)
+    private var clutchLastCheck = 0L
+    private var clutchStopSince = 0L
+    private var clutchAlerted = false
+    private var gearboxChecked = false
     @Volatile private var dicTestText: String? = null
     private var adapterName = ""
     @Volatile private var dtcOpen = false
@@ -3029,6 +3034,57 @@ class MainActivity : AppCompatActivity() {
         dicAlertLast = 0L
     }
 
+    /** Mismas condiciones que usa dicTick para escribir en el cuadro. */
+    private fun dicActive(conn: ObdConnection) = conn.canWriteDic && dicEnabled() && isOpelCar() &&
+        (conn.dicMode != ObdConnection.DicMode.STN || prefs.getBoolean(KEY_ADAPTER_DIC + currentAdapter, false))
+
+    /**
+     * Cambio manual o automático, una vez por coche: los automáticos tienen centralita del cambio
+     * (TCM) en 7E2 y contesta al modo 01; en los manuales no hay nadie en esa dirección.
+     */
+    private fun isManualGearbox(conn: ObdConnection): Boolean {
+        val key = KEY_GEARBOX_PREFIX + currentAdapter
+        prefs.getString(key, null)?.let { return it == "manual" }
+        if (gearboxChecked) return false
+        gearboxChecked = true
+        val tcm = try { conn.query("7E2", "0100") } catch (e: ObdTimeoutException) { null }
+        val type = if (tcm != null) "automatico" else "manual"
+        prefs.edit().putString(key, type).apply()
+        Stats.track("tipo_cambio", mapOf("tipo" to type))
+        return type == "manual"
+    }
+
+    /**
+     * Cada 5 s (aunque no se muestre): si el embrague (221125 bit 2) está pisado con el coche parado
+     * y el motor en marcha más de 30 s, aviso en el cuadro para poner punto muerto y soltarlo.
+     * Mantenerlo pisado desgasta el cojinete de empuje del embrague.
+     */
+    private fun clutchTick(conn: ObdConnection, readings: Map<String, Double>) {
+        val now = System.currentTimeMillis()
+        if (now - clutchLastCheck < CLUTCH_CHECK_MS) return
+        clutchLastCheck = now
+        if (!dicActive(conn) || !isManualGearbox(conn)) return
+        val clutch = readings[CLUTCH_CMD] ?: try {
+            conn.query("7E0", CLUTCH_CMD)?.let { Formula("{A:2}").eval(it) }
+        } catch (e: Exception) {
+            null
+        }
+        val speed = car.speed?.takeIf { car.connected }?.toDouble() ?: readNumber(conn, "010D") { it.getOrNull(0)?.toDouble() }
+        val rpm = if (carRpmFresh()) car.rpm?.toDouble()
+            else readNumber(conn, "010C") { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 4.0 else null }
+        val stoppedOnClutch = clutch != null && clutch >= 1 && speed != null && speed < 1 && rpm != null && rpm > 400
+        if (!stoppedOnClutch) {
+            clutchStopSince = 0L
+            clutchAlerted = false
+            return
+        }
+        if (clutchStopSince == 0L) clutchStopSince = now
+        if (!clutchAlerted && now - clutchStopSince > CLUTCH_STOP_MS) {
+            clutchAlerted = true   // una vez por parada
+            dicAlert("embrague", "Parada larga:\r\nponga NEUTRAL\r\ny suelte el\r\nembrague")
+        }
+    }
+
     /** Refrigerante por encima de 110 °C: aviso una vez; se rearma al bajar de 105 °C. */
     private fun checkCoolantDic(temp: Double) {
         if (temp >= DIC_COOLANT_ALERT_C && coolantDicArmed) {
@@ -3064,7 +3120,7 @@ class MainActivity : AppCompatActivity() {
         val msg = "Con un adaptador compatible (vLinker, o en prueba chips STN con MS-CAN) en un Opel / Vauxhall, la app escribe en la pantalla central del cuadro " +
             "el progreso de la regeneración del FAP («FAP · Regenerando 43%»), igual que OPL Monitor, " +
             "y avisa con pitido si el refrigerante pasa de 110 °C, si salta el aviso de nivel o presión de aceite, " +
-            "si hay un posible pinchazo " +
+            "si hay un posible pinchazo, si en una parada larga mantienes pisado el embrague (cambio manual) " +
             "y cada vez que el coche cumple 50.000 km.\n\n" +
             "Solo se manda un texto a la pantalla: no se cambia ninguna configuración del coche.\n\n" +
             when {
@@ -3098,6 +3154,9 @@ class MainActivity : AppCompatActivity() {
     private fun fastReadEnabled() = prefs.getBoolean(KEY_FAST_READ, false)
 
     private fun resetFastStats() {
+        gearboxChecked = false
+        clutchStopSince = 0L
+        clutchAlerted = false
         fastGood = 0
         fastFaults = 0
         // Si con este adaptador ya se vio que falla, ni se intenta (se puede volver a probar desde el menú)
@@ -3343,6 +3402,7 @@ class MainActivity : AppCompatActivity() {
             trackUnsupported(noData, readings)
             checkWheelSensors(readings)
             tireTick(conn, readings)
+            clutchTick(conn, readings)
             fapStatsTick(conn, readings)
 
             // Candidatos: solo mientras su sección está abierta
@@ -4740,6 +4800,10 @@ class MainActivity : AppCompatActivity() {
         private const val DIC_FINAL_MS = 12_000L
         private const val DIC_ALERT_MS = 15_000L
         private const val DIC_COOLANT_ALERT_C = 110.0
+        private const val KEY_GEARBOX_PREFIX = "gearbox_"
+        private const val CLUTCH_CMD = "221125"
+        private const val CLUTCH_CHECK_MS = 5_000L
+        private const val CLUTCH_STOP_MS = 30_000L
         private const val KEY_ADAPTER_PROTO = "adapter_proto_"
         private const val KEY_ADAPTER_FAST = "adapter_fast_"
         private const val MENU_FAST_READ = 30

@@ -21,3 +21,8 @@ const NTFY_TOPIC = '';                // aviso al móvil con la app ntfy (nombre
 // Token de una cuenta gratuita de ntfy.sh (Account → Access tokens, empieza por «tk_»).
 // Necesario en hostings compartidos: sin él ntfy.sh corta por IP con «429 Too Many Requests».
 const NTFY_TOKEN = '';
+
+// Aviso por Telegram (recomendado en hosting compartido). Crea un bot con @BotFather,
+// pega aquí su token, escríbele «hola» y abre subir.php?diag=CLAVE&telegram=1 para ver tu número de chat.
+const TELEGRAM_BOT_TOKEN = '';
+const TELEGRAM_CHAT_ID = '';
