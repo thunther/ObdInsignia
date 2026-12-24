@@ -2195,7 +2195,7 @@ class MainActivity : AppCompatActivity() {
             popup("🛞", "Posible pinchazo: rueda $name", "Para en un lugar seguro y revisa la presión", COLOR_RED)
             // En el cuadro, líneas cortas y sin tildes
             val short = listOf("delantera izq", "delantera der", "trasera izq", "trasera der")[suspect]
-            dicAlert("pinchazo", "ATENCION\r\nPosible pinchazo\r\nRueda\r\n$short")
+            dicAlert("pinchazo", "ATENCION\r\nPosible\r\npinchazo\r\n$short")
             Stats.track("aviso_pinchazo", mapOf("rueda" to name))
             runOnUiThread {
                 AlertDialog.Builder(this)
@@ -2989,7 +2989,7 @@ class MainActivity : AppCompatActivity() {
                     dicAlertLast = now
                     val chime = !dicAlertChimed
                     dicAlertChimed = true
-                    val ok = conn.dicText(alert + "\r\n\r\n(nando_OBD2)", chime = chime)
+                    val ok = conn.dicText(withDicFooter(alert), chime = chime)
                     if (chime) Stats.track("cuadro_dic", mapOf("evento" to dicAlertKind, "ok" to ok))
                 }
                 return
@@ -3006,7 +3006,7 @@ class MainActivity : AppCompatActivity() {
                 dicShowing = false
                 return
             }
-        } + "\r\n\r\n(nando_OBD2)"
+        }.let(::withDicFooter)
         if (now - dicLastSent < DIC_REFRESH_MS) return
         dicLastSent = now
         val first = !dicShowing
@@ -3032,6 +3032,12 @@ class MainActivity : AppCompatActivity() {
         dicAlertUntil = System.currentTimeMillis() + DIC_ALERT_MS
         dicAlertChimed = false
         dicAlertLast = 0L
+    }
+
+    /** Añade «(nando_OBD2)» al final solo si cabe: con textos largos el cuadro lo deja en blanco. */
+    private fun withDicFooter(text: String): String {
+        val withFooter = "$text\r\n\r\n(nando_OBD2)"
+        return if (withFooter.length <= ObdConnection.DIC_MAX_BYTES) withFooter else text
     }
 
     /** Mismas condiciones que usa dicTick para escribir en el cuadro. */
@@ -3081,7 +3087,7 @@ class MainActivity : AppCompatActivity() {
         if (clutchStopSince == 0L) clutchStopSince = now
         if (!clutchAlerted && now - clutchStopSince > CLUTCH_STOP_MS) {
             clutchAlerted = true   // una vez por parada
-            dicAlert("embrague", "Parada larga:\r\nponga NEUTRAL\r\ny suelte el\r\nembrague")
+            dicAlert("embrague", "Parado: ponga\r\nNEUTRAL y\r\nsuelte el\r\nembrague")
         }
     }
 

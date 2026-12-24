@@ -131,7 +131,9 @@ class ObdConnection(private val device: BluetoothDevice) {
     /** Escribe [text] (líneas separadas por \r\n) en la pantalla central del cuadro. */
     @Synchronized
     fun dicText(text: String, chime: Boolean = false): Boolean {
-        val bytes = text.toByteArray(Charsets.ISO_8859_1).take(60)
+        // El cuadro deja el recuadro en blanco con textos largos: OPL llega a 47 bytes y funciona,
+        // 67 bytes salió en blanco (probado el 24/12/2026). Por eso el máximo es DIC_MAX_BYTES.
+        val bytes = text.toByteArray(Charsets.ISO_8859_1).take(DIC_MAX_BYTES)
         val payload = "0201020200" + bytes.joinToString("") { String.format("%02X", it.toInt() and 0xFF) }
         return when (dicMode) {
             DicMode.VLINKER -> dicTextVlinker(payload, chime)
@@ -242,6 +244,12 @@ class ObdConnection(private val device: BluetoothDevice) {
         } catch (ignored: IOException) { }
         clearFilterCmd = null
         currentHeader = null
+    }
+
+    companion object {
+        /** Longitud máxima del texto del cuadro (bytes) y de cada línea (caracteres). */
+        const val DIC_MAX_BYTES = 48
+        const val DIC_MAX_LINE = 13
     }
 
     /** Pregunta informativa: vacío si el adaptador no la entiende. */
