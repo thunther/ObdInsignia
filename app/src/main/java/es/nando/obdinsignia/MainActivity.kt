@@ -117,6 +117,7 @@ class MainActivity : AppCompatActivity() {
     private var clutchStopSince = 0L
     private var clutchAlerted = false
     private var gearboxChecked = false
+    private var obdConnectedAt = 0L    // para las felicitaciones de Navidad y Año Nuevo
     @Volatile private var dicTestText: String? = null
     private var adapterName = ""
     @Volatile private var dtcOpen = false
@@ -3091,6 +3092,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Felicitación en el cuadro (con pitido) unos 10 s después de conectar, una sola vez al día:
+     * el 25 de diciembre «Feliz Navidad» y el 1 de enero «Feliz <año>» (sin «año»: el cuadro
+     * no tiene la ñ segura y «ano» no queda bien).
+     */
+    private fun greetingTick(conn: ObdConnection) {
+        if (System.currentTimeMillis() - obdConnectedAt < GREETING_DELAY_MS) return
+        val cal = java.util.Calendar.getInstance()
+        val month = cal.get(java.util.Calendar.MONTH)
+        val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        val text = when {
+            month == java.util.Calendar.DECEMBER && day == 25 -> "Feliz\r\nNavidad!"
+            month == java.util.Calendar.JANUARY && day == 1 -> "Feliz\r\n${cal.get(java.util.Calendar.YEAR)}!"
+            else -> return
+        }
+        val key = KEY_GREETING_DAY
+        val today = "${cal.get(java.util.Calendar.YEAR)}-$month-$day"
+        if (prefs.getString(key, null) == today || !dicActive(conn)) return
+        prefs.edit().putString(key, today).apply()
+        dicAlert(if (month == java.util.Calendar.DECEMBER) "navidad" else "ano_nuevo", text)
+    }
+
     /** Refrigerante por encima de 110 °C: aviso una vez; se rearma al bajar de 105 °C. */
     private fun checkCoolantDic(temp: Double) {
         if (temp >= DIC_COOLANT_ALERT_C && coolantDicArmed) {
@@ -3160,6 +3183,7 @@ class MainActivity : AppCompatActivity() {
     private fun fastReadEnabled() = prefs.getBoolean(KEY_FAST_READ, false)
 
     private fun resetFastStats() {
+        obdConnectedAt = System.currentTimeMillis()
         gearboxChecked = false
         clutchStopSince = 0L
         clutchAlerted = false
@@ -3409,6 +3433,7 @@ class MainActivity : AppCompatActivity() {
             checkWheelSensors(readings)
             tireTick(conn, readings)
             clutchTick(conn, readings)
+            greetingTick(conn)
             fapStatsTick(conn, readings)
 
             // Candidatos: solo mientras su sección está abierta
@@ -4807,6 +4832,8 @@ class MainActivity : AppCompatActivity() {
         private const val DIC_ALERT_MS = 15_000L
         private const val DIC_COOLANT_ALERT_C = 110.0
         private const val KEY_GEARBOX_PREFIX = "gearbox_"
+        private const val KEY_GREETING_DAY = "dic_greeting_day"
+        private const val GREETING_DELAY_MS = 10_000L
         private const val CLUTCH_CMD = "221125"
         private const val CLUTCH_CHECK_MS = 5_000L
         private const val CLUTCH_STOP_MS = 30_000L
