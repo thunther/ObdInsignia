@@ -119,6 +119,9 @@ class MainActivity : AppCompatActivity() {
     private var gearboxChecked = false
     private var obdConnectedAt = 0L    // para las felicitaciones de Navidad y Año Nuevo
     @Volatile private var dicTestText: String? = null
+    /** Prueba de longitud: primero un texto largo y, DIC_TEST_GAP_MS después, el de prueba normal */
+    @Volatile private var dicTestLongText: String? = null
+    @Volatile private var dicTestAt = 0L
     private var adapterName = ""
     @Volatile private var dtcOpen = false
     @Volatile private var scannerOpen = false
@@ -236,8 +239,9 @@ class MainActivity : AppCompatActivity() {
     /** Textos pequeños de las casillas (para conservarlos al cambiar de pestaña) */
     private val hints = mutableMapOf<String, String>()
 
-    /** Termostato: si ya pasó de 75 °C en este viaje, último aviso y última lectura (cada 2 min) */
+    /** Termostato: si ya pasó de THERMO_HOT_C en este viaje y desde cuándo está por debajo de THERMO_DROP_C */
     @Volatile private var thermoReached75 = false
+    private var thermoBelowSince = 0L
     /** Etapa de calentamiento ya anunciada en este viaje (-1 = ninguna, 0 frío, 1 templando, 2 óptima) */
     @Volatile private var coolantStage = -1
     @Volatile private var lastBgCoolantRead = 0L
@@ -2196,7 +2200,7 @@ class MainActivity : AppCompatActivity() {
             popup("🛞", "Posible pinchazo: rueda $name", "Para en un lugar seguro y revisa la presión", COLOR_RED)
             // En el cuadro, líneas cortas y sin tildes
             val short = listOf("delantera izq", "delantera der", "trasera izq", "trasera der")[suspect]
-            dicAlert("pinchazo", "ATENCION\r\nPosible\r\npinchazo\r\n$short")
+            dicAlert("pinchazo", "ATENCION\r\nPosible pinchazo\r\n$short")
             Stats.track("aviso_pinchazo", mapOf("rueda" to name))
             runOnUiThread {
                 AlertDialog.Builder(this)
@@ -2356,18 +2360,29 @@ class MainActivity : AppCompatActivity() {
     private fun coolantHint(t: Double?): String? = TempMessages.hint(t)
 
     /**
-     * Vigilancia del termostato: si el motor pasó de 75 °C y después baja de 70 °C con el motor en marcha,
-     * el termostato probablemente se queda abierto. Se comprueba cada 2 minutos aunque no se vea la casilla.
+     * Vigilancia del termostato: si el motor pasó de 80 °C y después se queda por debajo de 75 °C
+     * (al menos [THERMO_DROP_MS]) con el motor en marcha, el termostato probablemente se queda abierto.
+     * Se comprueba en cada lectura de la temperatura (antes solo cada 2 minutos y se escapaban bajadas
+     * cortas: probado el 27/12/2026 bajando a 69 °C sin aviso). Si la casilla no está a la vista,
+     * la temperatura se lee igualmente cada 2 minutos (30 s con la app minimizada).
      */
     private fun checkThermostat(temp: Double?, rpm: Double?) {
         if (temp == null) return
-        if (temp > 75) thermoReached75 = true
+        if (temp > THERMO_HOT_C) thermoReached75 = true
         val running = rpm == null || rpm > 500
-        if (thermoReached75 && temp < 70 && running && thermostatAlert == null) {
-            thermostatAlert = "⚠ Posible avería del termostato · el motor estaba a más de 75 °C y ha bajado a ${temp.toInt()} °C"
+        val now = System.currentTimeMillis()
+        if (!(thermoReached75 && temp < THERMO_DROP_C && running)) {
+            thermoBelowSince = 0L
+            return
+        }
+        if (thermoBelowSince == 0L) thermoBelowSince = now
+        if (now - thermoBelowSince >= THERMO_DROP_MS && thermostatAlert == null) {
+            val hot = THERMO_HOT_C.toInt()
+            thermostatAlert = "⚠ Posible avería del termostato · el motor estaba a más de $hot °C y ha bajado a ${temp.toInt()} °C"
             beep()
-            popup("🌡️", "Posible avería del termostato", "El motor estaba a más de 75 °C y ha bajado a ${temp.toInt()} °C", COLOR_RED)
-            notifyUser("Posible avería del termostato", "El refrigerante pasó de 75 °C y ha bajado a ${temp.toInt()} °C con el motor en marcha. Revisa el termostato.")
+            popup("🌡️", "Posible avería del termostato", "El motor estaba a más de $hot °C y ha bajado a ${temp.toInt()} °C", COLOR_RED)
+            notifyUser("Posible avería del termostato", "El refrigerante pasó de $hot °C y ha bajado a ${temp.toInt()} °C con el motor en marcha. Revisa el termostato.")
+            dicAlert("termostato", "Posible fallo\r\ndel termostato\r\nMotor a ${temp.toInt()} C")
             Stats.track("aviso_termostato", mapOf("temp" to temp.toInt()))
             updateBanner(lastBannerActive, lastBannerSoot)
         }
@@ -2670,6 +2685,7 @@ class MainActivity : AppCompatActivity() {
                 Stats.track("obd_conectado", mapOf("protocolo" to protocol.take(40)))
                 trackAdapter(conn, "conectado")
                 thermoReached75 = false
+                thermoBelowSince = 0L
                 tire.resetTrip()
                 coolantStage = -1
                 thermostatAlert = null
@@ -2970,6 +2986,19 @@ class MainActivity : AppCompatActivity() {
     private fun dicTick(conn: ObdConnection, readings: Map<String, Double>) {
         if (!conn.canWriteDic) return
         val now = System.currentTimeMillis()
+        dicTestLongText?.let { long ->
+            dicTestLongText = null
+            val ok = conn.dicText(long, chime = true, maxBytes = DIC_TEST_LONG_BYTES)
+            Stats.track("cuadro_dic", mapOf("evento" to "prueba_larga", "bytes" to long.length, "ok" to ok,
+                "adaptador" to adapterName.ifEmpty { "?" }))
+            runOnUiThread {
+                toast(if (ok) "Mensaje largo (${long.length} bytes) enviado: ¿se lee en el cuadro? En 5 s llega la prueba normal"
+                    else "El adaptador no aceptó el mensaje largo")
+            }
+            dicTestAt = System.currentTimeMillis() + DIC_TEST_GAP_MS
+            return
+        }
+        if (dicTestText != null && System.currentTimeMillis() < dicTestAt) return
         dicTestText?.let {
             dicTestText = null
             val ok = conn.dicText(it, chime = true)
@@ -3088,7 +3117,7 @@ class MainActivity : AppCompatActivity() {
         if (clutchStopSince == 0L) clutchStopSince = now
         if (!clutchAlerted && now - clutchStopSince > CLUTCH_STOP_MS) {
             clutchAlerted = true   // una vez por parada
-            dicAlert("embrague", "Parado: ponga\r\nNEUTRAL y\r\nsuelte el\r\nembrague")
+            dicAlert("embrague", "Parada larga\r\nponga NEUTRAL y\r\nsuelte embrague")
         }
     }
 
@@ -3148,7 +3177,7 @@ class MainActivity : AppCompatActivity() {
         val mode = conn?.dicMode
         val msg = "Con un adaptador compatible (vLinker, o en prueba chips STN con MS-CAN) en un Opel / Vauxhall, la app escribe en la pantalla central del cuadro " +
             "el progreso de la regeneración del FAP («FAP · Regenerando 43%»), igual que OPL Monitor, " +
-            "y avisa con pitido si el refrigerante pasa de 110 °C, si salta el aviso de nivel o presión de aceite, " +
+            "y avisa con pitido si el refrigerante pasa de 110 °C, si falla el termostato, si salta el aviso de nivel o presión de aceite, " +
             "si hay un posible pinchazo, si en una parada larga mantienes pisado el embrague (cambio manual) " +
             "y cada vez que el coche cumple 50.000 km.\n\n" +
             "Solo se manda un texto a la pantalla: no se cambia ninguna configuración del coche.\n\n" +
@@ -3170,7 +3199,10 @@ class MainActivity : AppCompatActivity() {
             }
             .apply {
                 if (vlinker) setNeutralButton("Probar ahora") { _, _ ->
+                    // Texto largo con su propia longitud: si se lee, el cuadro admite más de 48 bytes
+                    dicTestLongText = "Prueba de 60\r\nbytes: si lo ves\r\ncabe mas texto\r\nen el cuadro"   // 60 bytes
                     dicTestText = "nando_OBD2\r\nPrueba de\r\nmensaje"
+                    dicTestAt = 0L
                     toast("Enviando mensaje de prueba al cuadro…")
                 }
             }
@@ -3386,8 +3418,7 @@ class MainActivity : AppCompatActivity() {
             if (coolantNow != null) {
                 checkCoolantDic(coolantNow)
                 coolantStageMessage(coolantNow)
-                if (nowMs - lastCoolantRead >= 120_000) checkThermostat(coolantNow, rpmNow)
-                else if (coolantNow > 75) thermoReached75 = true
+                checkThermostat(coolantNow, rpmNow)
                 if (nowMs - lastCoolantRead >= 120_000) lastCoolantRead = nowMs
             }
             if (isVisible(KEY_VOLT, SCREEN_BAT) && !carVoltFresh()) {
@@ -4830,10 +4861,15 @@ class MainActivity : AppCompatActivity() {
         private const val DIC_REFRESH_MS = 2500L
         private const val DIC_FINAL_MS = 12_000L
         private const val DIC_ALERT_MS = 15_000L
+        private const val DIC_TEST_GAP_MS = 5_000L
+        private const val DIC_TEST_LONG_BYTES = 80
         private const val DIC_COOLANT_ALERT_C = 110.0
         private const val KEY_GEARBOX_PREFIX = "gearbox_"
         private const val KEY_GREETING_DAY = "dic_greeting_day"
         private const val GREETING_DELAY_MS = 10_000L
+        private const val THERMO_HOT_C = 80.0
+        private const val THERMO_DROP_C = 75.0
+        private const val THERMO_DROP_MS = 20_000L
         private const val CLUTCH_CMD = "221125"
         private const val CLUTCH_CHECK_MS = 5_000L
         private const val CLUTCH_STOP_MS = 30_000L

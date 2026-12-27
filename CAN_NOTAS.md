@@ -57,4 +57,4 @@ Progreso de la regeneración: `223274` = A×100/255 % (OPL lo lee en el DPID `$F
 
 Versión genérica para chips STN con MS-CAN (OBDLink MX+/EX…), **sin probar**: `STPC` · `STP 64` · `STPBR 95238` · `STPO` · `STFAC` · `STFAP 10B26060,1FFFFF00` · `STCFCPC` · `STCFCPA 10B24080,10B26060`, y los mismos mensajes con `AT SH`. Vuelta: `STPC` · `STFAC` · `STCFCPC` · `ATCAF1` · `ATSP6`. En la app solo se activa cuando el usuario confirma con «Probar ahora» que ve el texto (evento `cuadro_dic` → `stn_funciona` / `stn_no_se_ve`).
 
-Coches donde se ha visto el texto en el cuadro con vLinker MC: **Insignia A 2010 (A20DTH)** y **Astra J 2010** (27/12/2026, `W0LPE6EF5A…`). Límite comprobado: 48 bytes de texto, 13 caracteres por línea.
+Coches donde se ha visto el texto en el cuadro con vLinker MC: **Insignia A 2010 (A20DTH)** y **Astra J 2010** (27/12/2026, `W0LPE6EF5A…`). Límite comprobado: 48 bytes de texto. Ancho de línea: el propio coche escribe «Control autom. d.» (17 caracteres, letra proporcional); usamos 16 como máximo.

@@ -44,7 +44,7 @@ Algunas casillas llevan un marco que se va llenando como una aguja y cambia de c
 - **Regeneración del FAP**: aviso de inicio y fin, para no parar el motor a mitad.
 - **Presión y nivel de aceite**: testigos en pantalla y pitido.
 - **Calentamiento del motor**: consejos variados según la temperatura del refrigerante (frío, templando, óptima).
-- **Termostato**: avisa si el refrigerante pasa de 75 °C y luego baja de 70 °C con el motor en marcha.
+- **Termostato**: avisa si el refrigerante pasa de 80 °C y luego baja de 75 °C con el motor en marcha.
 - **Sensor de rueda**: avisa si una rueda deja de dar velocidad mientras las otras sí.
 - **Control de pinchazos** (desactivable): compara la velocidad de cada rueda con las otras tres en recta, sin frenar y a velocidad estable. Necesita una calibración con los neumáticos bien inflados, que se completa sola en uno o varios trayectos. Cada dos meses recuerda revisar las presiones.
 - **Luces e intermitentes** (caja CANbus): testigo de luces encendidas y flechas de los intermitentes.
