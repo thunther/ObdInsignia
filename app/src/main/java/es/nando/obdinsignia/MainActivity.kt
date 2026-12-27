@@ -3200,7 +3200,9 @@ class MainActivity : AppCompatActivity() {
             .apply {
                 if (vlinker) setNeutralButton("Probar ahora") { _, _ ->
                     // Texto largo con su propia longitud: si se lee, el cuadro admite más de 48 bytes
-                    dicTestLongText = "Prueba de 60\r\nbytes: si lo ves\r\ncabe mas texto\r\nen el cuadro"   // 60 bytes
+                    // 59 bytes de texto + 5 de cabecera = 64 (0x40). Con 60 (65 en total) salió en blanco el
+                    // 27/12/2026 y con 47 se ve: si este se ve, el cuadro admite 64 bytes en total
+                    dicTestLongText = "Prueba de 59\r\nbytes: si lo ves\r\ncabe mas texto\r\nen cuadro!!"
                     dicTestText = "nando_OBD2\r\nPrueba de\r\nmensaje"
                     dicTestAt = 0L
                     toast("Enviando mensaje de prueba al cuadro…")
