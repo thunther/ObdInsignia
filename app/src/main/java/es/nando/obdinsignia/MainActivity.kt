@@ -2992,7 +2992,7 @@ class MainActivity : AppCompatActivity() {
             Stats.track("cuadro_dic", mapOf("evento" to "prueba_larga", "bytes" to long.length, "ok" to ok,
                 "adaptador" to adapterName.ifEmpty { "?" }))
             runOnUiThread {
-                toast(if (ok) "Mensaje largo (${long.length} bytes) enviado: ¿se lee en el cuadro? En 5 s llega la prueba normal"
+                toast(if (ok) "Mensaje de tamaño máximo (${long.length} bytes) enviado: ¿se lee en el cuadro? En 5 s llega la prueba normal"
                     else "El adaptador no aceptó el mensaje largo")
             }
             dicTestAt = System.currentTimeMillis() + DIC_TEST_GAP_MS
@@ -3200,8 +3200,8 @@ class MainActivity : AppCompatActivity() {
             .apply {
                 if (vlinker) setNeutralButton("Probar ahora") { _, _ ->
                     // Texto largo con su propia longitud: si se lee, el cuadro admite más de 48 bytes
-                    // 59 bytes de texto + 5 de cabecera = 64 (0x40). Con 60 (65 en total) salió en blanco el
-                    // 27/12/2026 y con 47 se ve: si este se ve, el cuadro admite 64 bytes en total
+                    // Mensaje del tamaño máximo (59 bytes de texto + 5 de cabecera = 64), comprobado en el
+                    // Insignia el 27/12/2026: sirve para ver si otros coches admiten lo mismo
                     dicTestLongText = "Prueba de 59\r\nbytes: si lo ves\r\ncabe mas texto\r\nen cuadro!!"
                     dicTestText = "nando_OBD2\r\nPrueba de\r\nmensaje"
                     dicTestAt = 0L

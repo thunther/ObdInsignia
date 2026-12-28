@@ -131,8 +131,8 @@ class ObdConnection(private val device: BluetoothDevice) {
     /** Escribe [text] (líneas separadas por \r\n) en la pantalla central del cuadro. */
     @Synchronized
     fun dicText(text: String, chime: Boolean = false, maxBytes: Int = DIC_MAX_BYTES): Boolean {
-        // El cuadro deja el recuadro en blanco con textos largos: OPL llega a 47 bytes y funciona,
-        // 67 bytes salió en blanco (probado el 24/12/2026). Por eso el máximo es DIC_MAX_BYTES.
+        // El cuadro admite 64 bytes en total: 5 de cabecera + 59 de texto (probado el 27/12/2026:
+        // 59 se ve, 60 y 67 dejan el recuadro en blanco). Por eso el máximo es DIC_MAX_BYTES.
         val bytes = text.toByteArray(Charsets.ISO_8859_1).take(maxBytes)
         val payload = "0201020200" + bytes.joinToString("") { String.format("%02X", it.toInt() and 0xFF) }
         return when (dicMode) {
@@ -534,7 +534,7 @@ class ObdConnection(private val device: BluetoothDevice) {
 
     companion object {
         /** Longitud máxima del texto del cuadro (bytes) y de cada línea (caracteres). */
-        const val DIC_MAX_BYTES = 48
+        const val DIC_MAX_BYTES = 59
         // El propio coche escribe «Control autom. d.» (17 caracteres) en una línea: con 16 hay margen
         const val DIC_MAX_LINE = 16
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
