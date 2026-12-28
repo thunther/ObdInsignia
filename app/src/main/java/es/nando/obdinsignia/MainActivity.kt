@@ -3289,7 +3289,7 @@ class MainActivity : AppCompatActivity() {
      * Devuelve los bytes recibidos por comando y el conjunto de comandos que iban en algún bloque.
      */
     private fun fastPrefetch(conn: ObdConnection, pids: List<StandardPid>): Pair<Map<String, IntArray>, Set<String>> {
-        if (!fastReadEnabled() || fastBrokenSession) return emptyMap<String, IntArray>() to emptySet()
+        if (!fastReadEnabled() || fastBrokenSession || !conn.isCan) return emptyMap<String, IntArray>() to emptySet()
         val batchable = pids.filter { it.command.length == 4 && (it.command.substring(2).toIntOrNull(16) ?: -1) in ObdParser.MULTI_PID_LEN }
         if (batchable.size < 2) return emptyMap<String, IntArray>() to emptySet()
         val got = HashMap<String, IntArray>()

@@ -17,6 +17,17 @@ object ObdParser {
         val mode = req.substring(0, 2).toIntOrNull(16) ?: return null
         val prefix = String.format("%02X", mode + 0x40) + req.substring(2)
 
+        // K-line / J1850 (sin tramas «0:»): cada línea repite la cabecera, p. ej. averías
+        // «43 01 36 04 20 04 30» + «43 …» o el VIN «49 02 01 …» «49 02 02 …». Se quita en cada línea.
+        val lines = raw.uppercase().split('\n', '\r').map { it.trim().replace(" ", "") }.filter { it.isNotEmpty() }
+        if (lines.none { multiFrameLine.matches(it) }) {
+            val parts = lines.filter { hexLine.matches(it) && it.startsWith(prefix) && !lengthLine.matches(it) }
+            if (parts.size > 1) {
+                val data = parts.joinToString("") { it.substring(prefix.length) }
+                return IntArray(data.length / 2) { data.substring(it * 2, it * 2 + 2).toInt(16) }
+            }
+        }
+
         val s = hexOf(raw)
         val idx = s.indexOf(prefix)
         if (idx < 0) return null

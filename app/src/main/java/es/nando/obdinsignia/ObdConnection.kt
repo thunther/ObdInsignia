@@ -280,6 +280,7 @@ class ObdConnection(private val device: BluetoothDevice) {
     /** Hasta 6 PID del modo 01 en una sola petición (lectura rápida). null = respuesta que no se entiende. */
     @Synchronized
     fun queryMulti(header: String, pids: List<Int>, timeoutMs: Long = 3000): Map<Int, IntArray>? {
+        if (!isCan) return emptyMap()   // varios PID por petición: solo CAN
         setHeader(header)
         val raw = send("01" + pids.joinToString("") { String.format("%02X", it) }, timeoutMs)
         return ObdParser.multiPid(raw, pids)
@@ -300,8 +301,16 @@ class ObdConnection(private val device: BluetoothDevice) {
         return r
     }
 
+    /**
+     * CAN (protocolos 6–9 y A–C). En K-line (3, 4, 5: ISO 9141 / KWP2000) y J1850 (1, 2) la cabecera
+     * por defecto del adaptador es la buena: un «ATSH7DF» dejaría al coche sin contestar
+     * (visto con un Toyota Avensis T25 en ISO 9141, 28/12/2026).
+     */
+    val isCan: Boolean get() = protocolNum.isEmpty() || protocolNum.uppercase() in setOf("6", "7", "8", "9", "A", "B", "C")
+
     @Synchronized
     private fun setHeader(header: String) {
+        if (!isCan) return
         if (dicDirty && header != "7E0" && header != "7DF") resetAfterDic()
         if (header != currentHeader) {
             send("ATSH$header")
