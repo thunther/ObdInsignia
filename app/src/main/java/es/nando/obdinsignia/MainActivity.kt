@@ -118,6 +118,10 @@ class MainActivity : AppCompatActivity() {
     private var clutchAlerted = false
     private var gearboxChecked = false
     private var obdConnectedAt = 0L    // para las felicitaciones de Navidad y Año Nuevo
+    /** El coche es Opel / Vauxhall / GM (GMLAN): si no, se ocultan las funciones exclusivas de la marca */
+    @Volatile private var gmCar = true
+    /** Bastidor leído en esta conexión (para no pedirlo dos veces) */
+    private var vinThisConnection: String? = null
     @Volatile private var dicTestText: String? = null
     /** Prueba de longitud: primero un texto largo y, DIC_TEST_GAP_MS después, el de prueba normal */
     @Volatile private var dicTestLongText: String? = null
@@ -396,7 +400,8 @@ class MainActivity : AppCompatActivity() {
                 menu.addSubMenu(0, MENU_GROUP_VEHICLE, 0, "Vehículo y herramientas  ›").apply {
                     add(0, MENU_VEHICLE, 0, "Ajustes del vehículo")
                     add(0, MENU_VIN, 1, "Datos del vehículo (VIN)")
-                    add(0, MENU_DIC, 2, "Avisos en el cuadro del coche: " + if (dicEnabled()) "ACTIVADOS" else "desactivados")
+                    if (gmCar) add(0, MENU_DIC, 2, "Avisos en el cuadro del coche: " + if (dicEnabled()) "ACTIVADOS" else "desactivados")
+                    add(0, MENU_BRAND, 5, "Marca del coche…")
                     add(0, MENU_IMPORT, 3, "Importar / exportar PIDs")
                     add(0, MENU_CONSOLE, 4, "Consola")
                 }
@@ -451,6 +456,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         MENU_FAST_READ -> toggleFastRead()
                         MENU_DIC -> showDicSettings()
+                        MENU_BRAND -> showBrandSettings()
                         MENU_BG_WATCH -> {
                             if (backgroundWatchEnabled()) {
                                 confirmDisableBackgroundWatch()
@@ -489,6 +495,8 @@ class MainActivity : AppCompatActivity() {
         }
         customPids = CustomPidStore.load(this)
         currentScreen = prefs.getString("screen", SCREEN_MAIN)?.takeIf { it in SCREENS } ?: SCREEN_MAIN
+        refreshBrand()
+        if (!gmCar && currentScreen in GM_SCREENS) currentScreen = SCREEN_MAIN
         showPinHint(currentScreen)
         placements = loadPlacements()
         pinned = loadPinned().map { blockKey(it) }.distinct()   // las ruedas sueltas pasan a ser el bloque
@@ -637,7 +645,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Fila de pestañas para cambiar de pantalla. */
     private fun addScreenTabs() {
-        val screens = if (showCandidates) SCREENS + SCREEN_CAND else SCREENS
+        val base = if (gmCar) SCREENS else SCREENS - GM_SCREENS
+        val screens = if (showCandidates) base + SCREEN_CAND else base
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for (id in screens) {
             val selected = id == currentScreen
@@ -2171,6 +2180,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tireTick(conn: ObdConnection, readings: Map<String, Double>) {
+        if (!gmCar) return   // usa las ruedas del ABS de Opel (módulo 243)
         if (!tire.enabled && !tire.calibrating) return
         val needed = TIRE_FORMULAS.keys
         val values = HashMap<String, Double>()
@@ -2691,7 +2701,10 @@ class MainActivity : AppCompatActivity() {
                 thermostatAlert = null
                 lastCoolantRead = 0L
                 runOnUiThread { askNotificationPermissionOnce() }
+                checkSameCar(conn, device.address)
                 readVehicleOnce(conn, device.address)
+                probeBrandOnce(conn, device.address)
+                refreshBrand(rebuild = true)
                 resetFastStats()
                 pollLoop(conn, baroKpa)
             } catch (e: CancellationException) {
@@ -2911,10 +2924,45 @@ class MainActivity : AppCompatActivity() {
      * Lee el VIN una vez por adaptador y lo guarda en el teléfono. A las estadísticas solo van
      * fabricante, código de modelo (caracteres 4-8) y año: nunca el número de serie.
      */
+    /**
+     * Un adaptador puede pasar de un coche a otro. En cada conexión se saca una «huella» del coche
+     * (el bastidor o, si no lo da, el protocolo y los PID que admite) y, si no coincide con la guardada,
+     * se olvida lo aprendido del coche anterior: bastidor, marca, tipo de cambio, datos no compatibles
+     * y calibración de los pinchazos.
+     */
+    private fun checkSameCar(conn: ObdConnection, address: String) {
+        val vin = try { Vin.read(conn) } catch (e: Exception) { null }
+        vinThisConnection = vin
+        val bitmap = try { conn.query(STD_HEADER, "0100", 3000) } catch (e: Exception) { null }
+            ?.take(4)?.joinToString("") { String.format("%02X", it) } ?: "?"
+        val fp = vin ?: "${conn.protocolNum}:$bitmap"
+        val key = KEY_CAR_FP + address
+        val old = prefs.getString(key, null)
+        prefs.edit().putString(key, fp).apply()
+        if (old == null || old == fp) return
+        // Otro coche con el mismo adaptador
+        val editor = prefs.edit()
+            .remove(KEY_VIN_PREFIX + address)
+            .remove(KEY_BRAND_PROBE + address)
+            .remove(KEY_GEARBOX_PREFIX + address)
+            .remove(KEY_UNSUPPORTED)
+        editor.apply()
+        unsupported = emptySet()
+        ndCounts.clear()
+        val hadTires = tire.baseline != null || tire.calibrating
+        tire.forget()
+        Stats.track("coche_cambiado", mapOf("con_bastidor" to (vin != null)))
+        runOnUiThread {
+            popup("🚗", "Coche distinto", "Este adaptador está en otro coche: se vuelven a detectar sus datos" +
+                if (hadTires) ". Calibra de nuevo el control de pinchazos." else ".", COLOR_ORANGE)
+            buildGrid()
+        }
+    }
+
     private fun readVehicleOnce(conn: ObdConnection, address: String) {
         val key = KEY_VIN_PREFIX + address
         if (prefs.getString(key, null) != null) return
-        val vin = Vin.read(conn) ?: run {
+        val vin = (vinThisConnection ?: Vin.read(conn)) ?: run {
             prefs.edit().putString(key, "").apply()   // el coche no lo da: no se vuelve a pedir
             Stats.track("vehiculo", mapOf("vin" to "no disponible"))
             return
@@ -2973,10 +3021,78 @@ class MainActivity : AppCompatActivity() {
 
     private fun dicEnabled() = prefs.getBoolean(KEY_DIC, true)
 
-    /** Solo Opel / Vauxhall (GMLAN): por el número de bastidor guardado de este adaptador. */
-    private fun isOpelCar(): Boolean {
-        val vin = prefs.getString(KEY_VIN_PREFIX + currentAdapter, null) ?: return false
-        return vin.take(3) in setOf("W0L", "W0V", "W0S", "SED", "VXK")
+    /** Solo Opel / Vauxhall / GM (GMLAN): por el bastidor, la prueba de la primera conexión o el ajuste manual. */
+    private fun isOpelCar(): Boolean = brandOf(currentAdapter) == BRAND_GM
+
+    // ---------------------------------------------------------------- Marca del coche
+
+    /**
+     * Marca para adaptar la app: BRAND_GM (Opel, Vauxhall, Chevrolet/Saab de la época…), BRAND_OTHER o
+     * BRAND_UNKNOWN (aún sin conectar). Orden: ajuste manual → bastidor → prueba de datos GM.
+     */
+    private fun brandOf(address: String?): String {
+        when (prefs.getString(KEY_BRAND_OVERRIDE, BRAND_AUTO)) {
+            BRAND_GM -> return BRAND_GM
+            BRAND_OTHER -> return BRAND_OTHER
+        }
+        if (address.isNullOrEmpty()) return BRAND_UNKNOWN
+        val vin = prefs.getString(KEY_VIN_PREFIX + address, null)
+        if (!vin.isNullOrEmpty()) return if (vin.take(3) in GM_WMI) BRAND_GM else BRAND_OTHER
+        return prefs.getString(KEY_BRAND_PROBE + address, null) ?: BRAND_UNKNOWN
+    }
+
+    /**
+     * Sin bastidor (muchos coches no contestan a 09 02): se prueban una vez 3 datos típicos de Opel.
+     * Si ninguno contesta, se trata como otra marca. Se guarda por adaptador.
+     */
+    private fun probeBrandOnce(conn: ObdConnection, address: String) {
+        if (!prefs.getString(KEY_VIN_PREFIX + address, null).isNullOrEmpty()) return
+        if (prefs.getString(KEY_BRAND_PROBE + address, null) != null) return
+        val gm = conn.isCan && listOf("223275", "221125", "22303A").any { cmd ->
+            try { conn.query("7E0", cmd, 1500) != null } catch (e: Exception) { false }
+        }
+        val brand = if (gm) BRAND_GM else BRAND_OTHER
+        prefs.edit().putString(KEY_BRAND_PROBE + address, brand).apply()
+        Stats.track("marca_detectada", mapOf("marca" to brand, "por" to "prueba"))
+    }
+
+    /** Recalcula si es GM; con rebuild vuelve a montar las pestañas y casillas si ha cambiado. */
+    private fun refreshBrand(rebuild: Boolean = false) {
+        val gm = brandOf(currentAdapter.ifEmpty { prefs.getString("last_device", null) }) != BRAND_OTHER
+        val changed = gm != gmCar
+        gmCar = gm
+        if (rebuild && changed) runOnUiThread {
+            if (!gmCar && currentScreen in GM_SCREENS) currentScreen = SCREEN_MAIN
+            buildGrid()
+        }
+    }
+
+    private fun showBrandSettings() {
+        val labels = arrayOf("Automática (por el bastidor)", "Opel / Vauxhall / GM", "Otra marca")
+        val values = arrayOf(BRAND_AUTO, BRAND_GM, BRAND_OTHER)
+        val current = values.indexOf(prefs.getString(KEY_BRAND_OVERRIDE, BRAND_AUTO)).coerceAtLeast(0)
+        val address = currentAdapter.ifEmpty { prefs.getString("last_device", null).orEmpty() }
+        val vin = prefs.getString(KEY_VIN_PREFIX + address, null)
+        val auto = when {
+            !vin.isNullOrEmpty() -> (if (vin.take(3) in GM_WMI) "Opel / GM" else Vin.decode(vin).make) + " (bastidor ${vin.take(3)}…)"
+            prefs.getString(KEY_BRAND_PROBE + address, null) == BRAND_GM -> "Opel / GM (contesta a datos de Opel)"
+            prefs.getString(KEY_BRAND_PROBE + address, null) == BRAND_OTHER -> "otra marca (no contesta a datos de Opel)"
+            else -> "aún no se sabe: conecta con el coche"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Marca del coche")
+            .setMessage("Detectada: $auto\n\nSi no es Opel / GM se ocultan las funciones exclusivas de la marca: " +
+                "datos de motor y FAP de Opel, pestaña Frenos, control de pinchazos y avisos en el cuadro. " +
+                "Los datos estándar OBD2 siguen en cualquier coche.")
+            .setSingleChoiceItems(labels, current) { d, which ->
+                prefs.edit().putString(KEY_BRAND_OVERRIDE, values[which]).apply()
+                refreshBrand()
+                if (!gmCar && currentScreen in GM_SCREENS) currentScreen = SCREEN_MAIN
+                buildGrid()
+                d.dismiss()
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
     }
 
     /**
@@ -3985,7 +4101,11 @@ class MainActivity : AppCompatActivity() {
 
     /** La casilla de presión en bar no tiene sentido en motores con manocontacto. */
     private fun hiddenByVehicle(c: CustomPid) =
-        c.command == OIL_PRESSURE_CMD && oilSensorType == OilSensorType.SWITCH
+        (c.command == OIL_PRESSURE_CMD && oilSensorType == OilSensorType.SWITCH) ||
+            (!gmCar && isGmOnly(c))
+
+    /** Datos incluidos de serie que solo existen en Opel / GM (DIDs 22xxxx y módulos GMLAN 24x). Los PID que añade el usuario se respetan. */
+    private fun isGmOnly(c: CustomPid) = c.header.startsWith("24") || CustomPidStore.known(c.header, c.command) != null
 
     private fun hasRealtimeOilSource() =
         oilSensorType != OilSensorType.PRESSURE && oilPressureSource != null
@@ -4012,6 +4132,7 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Ajustes del vehículo")
             .setView(info)
+            .setNeutralButton("Marca del coche…") { _, _ -> showBrandSettings() }
             .setSingleChoiceItems(labels, oilSensorType.ordinal) { dialog, which ->
                 oilSensorType = OilSensorType.values()[which]
                 prefs.edit().putString("oil_sensor_type", oilSensorType.name).apply()
@@ -4859,6 +4980,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_ADAPTER_DIC = "adapter_dic_"
         private const val MENU_DIC = 31
         private const val MENU_GROUP_VEHICLE = 40
+        private const val MENU_BRAND = 42
         private const val MENU_GROUP_IMPROVE = 41
         private const val DIC_REFRESH_MS = 2500L
         private const val DIC_FINAL_MS = 12_000L
@@ -4867,6 +4989,15 @@ class MainActivity : AppCompatActivity() {
         private const val DIC_TEST_LONG_BYTES = 80
         private const val DIC_COOLANT_ALERT_C = 110.0
         private const val KEY_GEARBOX_PREFIX = "gearbox_"
+        private const val KEY_BRAND_OVERRIDE = "brand_override"
+        private const val KEY_BRAND_PROBE = "brand_probe_"
+        private const val KEY_CAR_FP = "car_fp_"
+        private const val BRAND_AUTO = "auto"
+        private const val BRAND_GM = "gm"
+        private const val BRAND_OTHER = "otra"
+        private const val BRAND_UNKNOWN = "?"
+        /** Fabricantes GM con GMLAN: Opel, Vauxhall, Opel España, Saab, Chevrolet Europa / Corea, Cadillac, Buick… */
+        private val GM_WMI = setOf("W0L", "W0V", "W0S", "VSX", "SED", "YS3", "KL1", "KL7", "KLA", "1G1", "1G6", "1GC", "2G1", "LSG")
         private const val KEY_GREETING_DAY = "dic_greeting_day"
         private const val GREETING_DELAY_MS = 10_000L
         private const val THERMO_HOT_C = 80.0
@@ -4937,6 +5068,8 @@ class MainActivity : AppCompatActivity() {
 
         /** Pantallas que se ven como lista (nombre a la izquierda, valor a la derecha): caben muchos datos */
         private val LIST_SCREENS = setOf(SCREEN_ENGINE)
+        /** Pestañas que solo tienen sentido en Opel / GM (ruedas del ABS GMLAN y control de pinchazos) */
+        private val GM_SCREENS = setOf(SCREEN_ABS)
 
         /** Inyección, aire acondicionado y sensores del motor: pantalla «Motor» (en lista) */
         private val ENGINE_COMMANDS = setOf(

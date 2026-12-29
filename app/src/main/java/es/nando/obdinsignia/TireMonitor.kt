@@ -62,6 +62,19 @@ class TireMonitor(ctx: Context) {
             .apply()
     }
 
+    /** El adaptador se ha cambiado a otro coche: la calibración ya no vale (otras ruedas). */
+    fun forget() {
+        baseline = null
+        calibrating = false
+        calSum.fill(0.0)
+        calCount = 0
+        enabled = false
+        prefs.edit().remove(KEY_BASELINE).remove(KEY_CAL_TIME).apply()
+        saveCalibrationProgress()
+        resetTrip()
+        status = ""
+    }
+
     fun resetTrip() {
         tripSum.fill(0.0)
         tripCount = 0
