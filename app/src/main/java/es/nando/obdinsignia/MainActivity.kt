@@ -280,6 +280,10 @@ class MainActivity : AppCompatActivity() {
     /** PIDs personalizados que este coche no da (N/D repetido): se ocultan y no se piden */
     @Volatile private var unsupported: Set<String> = emptySet()
     private val ndCounts = HashMap<String, Int>()
+    /** PID estándar que este coche no tiene (no contestan o mandan «sin sensor», p. ej. −40 °C): se ocultan */
+    @Volatile private var stdHidden: Set<String> = emptySet()
+    private val stdNd = HashMap<String, Int>()
+    private val stdNdSince = HashMap<String, Long>()
 
     /** Consola y escáner desbloqueados hasta cerrar la app */
     private var advancedUnlocked = false
@@ -420,8 +424,8 @@ class MainActivity : AppCompatActivity() {
                     "Vigilar en segundo plano: " + if (backgroundWatchEnabled()) "ACTIVADO" else "desactivado")
                 if (Stats.available) menu.add(0, MENU_STATS, 6,
                     "Estadísticas anónimas: " + if (Stats.consent() == true) "ACTIVADAS" else "desactivadas")
-                if (unsupported.isNotEmpty()) {
-                    menu.add(0, MENU_SHOW_HIDDEN, 7, "Mostrar datos ocultos (${unsupported.size} sin respuesta)")
+                if (unsupported.isNotEmpty() || stdHidden.isNotEmpty()) {
+                    menu.add(0, MENU_SHOW_HIDDEN, 7, "Mostrar datos ocultos (${unsupported.size + stdHidden.size} sin respuesta)")
                 }
                 setOnMenuItemClickListener { item ->
                     when (item.itemId) {
@@ -502,6 +506,7 @@ class MainActivity : AppCompatActivity() {
         pinned = loadPinned().map { blockKey(it) }.distinct()   // las ruedas sueltas pasan a ser el bloque
         rpmMax = RpmScale.max(this, null)
         unsupported = prefs.getStringSet(KEY_UNSUPPORTED, emptySet())?.toSet() ?: emptySet()
+        stdHidden = prefs.getStringSet(KEY_STD_HIDDEN, emptySet())?.toSet() ?: emptySet()
         candidates = CandidateStore.load(this)
         buildGrid()
         Stats.canbus = "desactivado"
@@ -581,7 +586,7 @@ class MainActivity : AppCompatActivity() {
             list.add(TileDef(c.key, c.name, gaugeSpec(c.key, c.command)?.unit ?: c.unit, c, homeOf(c.key, customHome(c))))
         }
         for (p in StandardPids.ALL) {
-            if (duplicatedStd(p.key)) continue
+            if (duplicatedStd(p.key) || p.key in stdHidden) continue
             val unit = when (p.key) {
                 "rpm" -> "rpm · 0–$rpmMax"
                 "coolant" -> "°C"
@@ -1551,10 +1556,44 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Un PID estándar que da «sin dato» [STD_ND_HIDE] veces seguidas y durante al menos [STD_ND_MS]
+     * no lo tiene este coche: se oculta su casilla (se recupera con «Mostrar datos ocultos»).
+     * Solo cuenta con el motor en marcha: sin contacto la centralita sigue contestando un rato con
+     * valores sin sentido (Insignia, 30/12/2026: −40 °C, 277 g/s de aire, acelerador al 100 %) y con
+     * el contacto recién dado manda 0 (−40 °C) unos segundos antes de la lectura buena (luego 6 °C).
+     */
+    private fun countStdNoData(key: String, v: Double?, rpm: Double?) {
+        if (v != null) {
+            stdNd.remove(key)
+            stdNdSince.remove(key)
+            return
+        }
+        if (rpm == null || rpm < 400) {
+            stdNdSince.remove(key)   // motor parado: no cuenta, y se empieza de cero al arrancar
+            stdNd.remove(key)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val since = stdNdSince.getOrPut(key) { now }
+        val n = (stdNd[key] ?: 0) + 1
+        stdNd[key] = n
+        if (n < STD_ND_HIDE || now - since < STD_ND_MS || key in ALWAYS_SHOWN_STD) return
+        stdNd.remove(key)
+        stdNdSince.remove(key)
+        stdHidden = stdHidden + key
+        prefs.edit().putStringSet(KEY_STD_HIDDEN, HashSet(stdHidden)).apply()
+        Stats.track("pid_estandar_oculto", mapOf("pid" to key))
+        runOnUiThread { buildGrid() }
+    }
+
     private fun resetUnsupported() {
         unsupported = emptySet()
         ndCounts.clear()
-        prefs.edit().remove(KEY_UNSUPPORTED).apply()
+        stdHidden = emptySet()
+        stdNd.clear()
+        stdNdSince.clear()
+        prefs.edit().remove(KEY_UNSUPPORTED).remove(KEY_STD_HIDDEN).apply()
         buildGrid()
         toast("Se vuelven a mostrar todos los datos")
     }
@@ -2946,8 +2985,11 @@ class MainActivity : AppCompatActivity() {
             .remove(KEY_BRAND_PROBE + address)
             .remove(KEY_GEARBOX_PREFIX + address)
             .remove(KEY_UNSUPPORTED)
+            .remove(KEY_STD_HIDDEN)
         editor.apply()
         unsupported = emptySet()
+        stdHidden = emptySet()
+        stdNd.clear()
         ndCounts.clear()
         val hadTires = tire.baseline != null || tire.calibrating
         tire.forget()
@@ -3488,11 +3530,12 @@ class MainActivity : AppCompatActivity() {
             var coolantNow: Double? = null
             var rpmNow: Double? = null
             val wanted = StandardPids.ALL.filter {
-                isVisible(it.key, stdHome(it.key)) && !(it.key == "rpm" && carRpmFresh()) && !duplicatedStd(it.key)
+                isVisible(it.key, stdHome(it.key)) && !(it.key == "rpm" && carRpmFresh()) && !duplicatedStd(it.key) &&
+                    it.key !in stdHidden
             }
             val (fastBytes, fastTried) = fastPrefetch(conn, wanted)
             for (p in StandardPids.ALL) {
-                if (!isVisible(p.key, stdHome(p.key)) || duplicatedStd(p.key)) continue
+                if (!isVisible(p.key, stdHome(p.key)) || duplicatedStd(p.key) || p.key in stdHidden) continue
                 if (p.key == "rpm" && carRpmFresh()) {
                     // Las RPM ya llegan de la caja CANbus de la pantalla: no hace falta pedirlas al OBD
                     rpmNow = car.rpm?.toDouble()
@@ -3505,6 +3548,7 @@ class MainActivity : AppCompatActivity() {
                     single
                 }
                 show(p.key, fmt(v, p.decimals), colorFor(p.key, v))
+                countStdNoData(p.key, v, rpmNow)
                 if (p.key == "fuel") updateGauge(p.key, null, v)
                 if (p.key == "rpm") {
                     updateRpmGauge(v)
@@ -4992,6 +5036,11 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_BRAND_OVERRIDE = "brand_override"
         private const val KEY_BRAND_PROBE = "brand_probe_"
         private const val KEY_CAR_FP = "car_fp_"
+        private const val KEY_STD_HIDDEN = "std_hidden"
+        private const val STD_ND_HIDE = 8
+        private const val STD_ND_MS = 90_000L
+        /** Nunca se ocultan: son la base de la app y en cualquier coche contestan */
+        private val ALWAYS_SHOWN_STD = setOf("rpm", "speed", "coolant")
         private const val BRAND_AUTO = "auto"
         private const val BRAND_GM = "gm"
         private const val BRAND_OTHER = "otra"

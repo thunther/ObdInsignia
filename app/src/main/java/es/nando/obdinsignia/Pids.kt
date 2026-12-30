@@ -22,7 +22,8 @@ object StandardPids {
         StandardPid("coolant", "Refrigerante", "°C", "0105", 0, true) { b -> b.getOrNull(0)?.let { it - 40.0 } },
         StandardPid("rpm", "RPM", "rpm", "010C", 0, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 4.0 else null },
         StandardPid("load", "Carga motor", "%", "0104", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
-        StandardPid("intake", "Aire admisión", "°C", "010F", 0, false) { b -> b.getOrNull(0)?.let { it - 40.0 } },
+        // Temperaturas: el byte a 0 (−40 °C) es lo que mandan las centralitas cuando no tienen ese sensor
+        StandardPid("intake", "Aire admisión", "°C", "010F", 0, false) { b -> b.getOrNull(0)?.takeIf { it > 0 }?.let { it - 40.0 } },
         // La caja CANbus de la pantalla no manda la velocidad: se lee del motor por OBD
         StandardPid("speed", "Velocidad", "km/h", "010D", 0, false) { b -> b.getOrNull(0)?.toDouble() },
         // Comprobados en el Insignia con un registro Bluetooth de otra app (20/12/2026)
@@ -30,7 +31,7 @@ object StandardPids {
         StandardPid("maf", "Caudal de aire (MAF)", "g/s", "0110", 1, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 100.0 else null },
         StandardPid("map", "Presión colector", "kPa", "010B", 0, false) { b -> b.getOrNull(0)?.toDouble() },
         StandardPid("baro", "Presión atmosférica", "kPa", "0133", 0, false) { b -> b.getOrNull(0)?.toDouble() },
-        StandardPid("ambient", "Temp. ambiente (motor)", "°C", "0146", 0, false) { b -> b.getOrNull(0)?.let { it - 40.0 } },
+        StandardPid("ambient", "Temp. ambiente (motor)", "°C", "0146", 0, false) { b -> b.getOrNull(0)?.takeIf { it > 0 }?.let { it - 40.0 } },
         StandardPid("throttle", "Acelerador", "%", "0111", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
         StandardPid("throttle_rel", "Acelerador relativo", "%", "0145", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
         StandardPid("egr_cmd", "EGR pedida", "%", "012C", 0, false) { b -> b.getOrNull(0)?.let { it * 100.0 / 255.0 } },
@@ -39,7 +40,7 @@ object StandardPids {
         StandardPid("torque", "Par motor real", "%", "0162", 0, false) { b -> b.getOrNull(0)?.let { it - 125.0 } },
         StandardPid("torque_dem", "Par pedido", "%", "0161", 0, false) { b -> b.getOrNull(0)?.let { it - 125.0 } },
         StandardPid("torque_ref", "Par máximo del motor", "Nm", "0163", 0, false) { b -> if (b.size >= 2) b[0] * 256.0 + b[1] else null },
-        StandardPid("cact", "Temp. intercooler", "°C", "0177", 0, false) { b -> b.getOrNull(1)?.let { it - 40.0 } },
+        StandardPid("cact", "Temp. intercooler", "°C", "0177", 0, false) { b -> b.getOrNull(1)?.takeIf { it > 0 }?.let { it - 40.0 } },
         StandardPid("run_time", "Tiempo desde arranque", "min", "011F", 0, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 60.0 else null },
         StandardPid("dist_dtc", "Km desde borrado de códigos", "km", "0131", 0, false) { b -> if (b.size >= 2) b[0] * 256.0 + b[1] else null },
         StandardPid("ecu_volt", "Tensión centralita", "V", "0142", 2, false) { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 1000.0 else null },
