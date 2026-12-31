@@ -406,6 +406,7 @@ class MainActivity : AppCompatActivity() {
                     add(0, MENU_VIN, 1, "Datos del vehículo (VIN)")
                     if (gmCar) add(0, MENU_DIC, 2, "Avisos en el cuadro del coche: " + if (dicEnabled()) "ACTIVADOS" else "desactivados")
                     add(0, MENU_BRAND, 5, "Marca del coche…")
+                    add(0, MENU_AUTO_WATCH, 6, "Vigilancia automática: " + if (AutoWatch.enabled(this@MainActivity)) "ACTIVADA" else "desactivada")
                     add(0, MENU_IMPORT, 3, "Importar / exportar PIDs")
                     add(0, MENU_CONSOLE, 4, "Consola")
                 }
@@ -462,6 +463,7 @@ class MainActivity : AppCompatActivity() {
                         MENU_FAST_READ -> toggleFastRead()
                         MENU_DIC -> showDicSettings()
                         MENU_BRAND -> showBrandSettings()
+                        MENU_AUTO_WATCH -> showAutoWatchSettings()
                         MENU_PLAY_STORE -> showPlayStoreInvite(fromMenu = true)
                         MENU_BG_WATCH -> {
                             if (backgroundWatchEnabled()) {
@@ -528,6 +530,7 @@ class MainActivity : AppCompatActivity() {
         checkForUpdates()
         startPeriodicUpdateCheck()
         invitePlayStoreLater()
+        proposeAutoWatchLater()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -536,11 +539,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        if (!isChangingConfigurations) MonitorService.stop(this)
+        // En la pantalla del coche con la vigilancia automática activada, al cerrar la app sigue vigilando el servicio
+        val handOver = !isChangingConfigurations && AutoWatch.enabled(this) &&
+            prefs.getString(AutoWatch.KEY_CAR_BT, "").isNullOrEmpty() && connection != null
+        if (!isChangingConfigurations && !handOver) MonitorService.stop(this)
         try { unregisterReceiver(obdPauseReceiver) } catch (e: Exception) { }
         stopCanbus(updateUi = false)
         pollJob?.cancel()
         connection?.close()
+        if (handOver) MonitorService.startAuto(this)
         super.onDestroy()
     }
 
@@ -2722,6 +2729,12 @@ class MainActivity : AppCompatActivity() {
         connectButton.text = "Desconectar"
 
         pollJob = lifecycleScope.launch(Dispatchers.IO) {
+            // Si la vigilancia automática tiene el adaptador, se le quita (Bluetooth solo admite una conexión)
+            if (AutoWatch.isRunning) {
+                setStatus("Tomando el relevo de la vigilancia automática…")
+                AutoWatch.stopAndWait()
+                delay(500)
+            }
             val conn = ObdConnection(device)
             try {
                 conn.connect()
@@ -3667,7 +3680,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             // Regeneraciones del FAP
-            regen.update(readings)?.let { onRegenEvent(it) }
+            regen.update(readings)?.let { onRegenEvent(it, RegenMonitor.soot(readings)) }
             if (regen.active) {
                 regen.onRpm(readNumber(conn, "010C") { b -> if (b.size >= 2) (b[0] * 256 + b[1]) / 4.0 else null })
                     ?.let { onRegenEvent(it) }
@@ -3747,18 +3760,22 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- Regeneraciones del FAP
 
-    private fun onRegenEvent(event: RegenMonitor.Event) {
+    /** [soot]: saturación del filtro en ese momento (para decir cómo ha quedado al terminar). */
+    private fun onRegenEvent(event: RegenMonitor.Event, soot: Double? = null) {
         lastRegenEvent = event to System.currentTimeMillis()
+        val left = soot?.let { Math.round(it).toInt().coerceIn(0, 100) }
         val (title, text) = when (event) {
             RegenMonitor.Event.STARTED ->
                 "Regeneración del FAP iniciada" to "Sigue conduciendo a ritmo constante y no apagues el motor hasta que termine."
             RegenMonitor.Event.FINISHED ->
-                "Regeneración del FAP terminada" to "El filtro se ha limpiado correctamente."
+                "Regeneración del FAP terminada" to (left?.let { "El filtro se ha limpiado: ha quedado al $it %." }
+                    ?: "El filtro se ha limpiado correctamente.")
             RegenMonitor.Event.INTERRUPTED ->
                 "Regeneración del FAP interrumpida" to "Se cortó antes de terminar. En el próximo viaje intenta conducir 15–20 minutos seguidos."
         }
         if (event != RegenMonitor.Event.STARTED && dicShowing) {
-            dicFinalText = "FAP\r\nRegeneracion\r\n" + if (event == RegenMonitor.Event.FINISHED) "completada" else "interrumpida"
+            dicFinalText = "FAP\r\nRegeneracion\r\n" + (if (event == RegenMonitor.Event.FINISHED) "completada" else "interrumpida") +
+                (left?.let { "\r\nFiltro al $it%" } ?: "")
             dicFinalUntil = System.currentTimeMillis() + DIC_FINAL_MS
             dicFinalToneDone = false
         }
@@ -3774,7 +3791,8 @@ class MainActivity : AppCompatActivity() {
         notifyUser(title, text)
         when (event) {
             RegenMonitor.Event.STARTED -> popup("🔥", title, "Sigue conduciendo y no apagues el motor", COLOR_ORANGE)
-            RegenMonitor.Event.FINISHED -> popup("✅", title, "El filtro se ha limpiado correctamente", 0xFF2E7D32.toInt())
+            RegenMonitor.Event.FINISHED -> popup("✅", title,
+                left?.let { "Filtro al $it %" } ?: "El filtro se ha limpiado correctamente", 0xFF2E7D32.toInt())
             RegenMonitor.Event.INTERRUPTED -> popup("⚠️", title, "En el próximo viaje conduce 15–20 min seguidos", COLOR_RED)
         }
     }
@@ -4834,6 +4852,132 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- Vigilancia automática
+
+    /**
+     * Elegir cuándo arranca sola la vigilancia: al encender la pantalla del coche (pantallas Android
+     * del coche) o al conectarse el móvil al Bluetooth del coche (manos libres).
+     */
+    @SuppressLint("MissingPermission")
+    private fun showAutoWatchSettings() {
+        val obd = prefs.getString("last_device", null)
+        if (obd == null) {
+            toast("Conecta primero el adaptador OBD una vez desde la app")
+            return
+        }
+        // Lista para elegir el Bluetooth del COCHE (manos libres / radio). El adaptador OBD no sale:
+        // la vigilancia lo usa siempre, y los que tienen nombre de adaptador (OBD, ELM, vLinker) tampoco.
+        val all = try { bluetoothAdapter()?.bondedDevices?.toList() ?: emptyList() } catch (e: SecurityException) { emptyList() }
+        val obdName = try { all.firstOrNull { it.address == obd }?.name } catch (e: SecurityException) { null } ?: "el adaptador OBD"
+        val bonded = all.filter { d ->
+            val n = try { d.name.orEmpty().uppercase() } catch (e: SecurityException) { "" }
+            d.address != obd && !n.contains("OBD") && !n.contains("ELM") && !n.contains("VLINK") && !n.contains("V-LINK")
+        }.sortedBy { try { it.name ?: "" } catch (e: SecurityException) { "" } }
+        val labels = mutableListOf("Desactivada")
+        val headUnit = looksLikeHeadUnit()
+        labels += (if (headUnit) "✅ " else "") + "Al encender esta pantalla (pantalla Android del coche)"
+        labels += bonded.map { "Al conectar el móvil al Bluetooth del coche «${it.name ?: it.address}»" }
+        val enabled = AutoWatch.enabled(this)
+        val car = prefs.getString(AutoWatch.KEY_CAR_BT, "").orEmpty()
+        val current = when {
+            !enabled -> 0
+            car.isEmpty() -> 1
+            else -> (bonded.indexOfFirst { it.address == car }.takeIf { it >= 0 }?.plus(2)) ?: 0
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Vigilancia automática · usará «$obdName»")
+            .setSingleChoiceItems(labels.toTypedArray(), current) { d, which ->
+                val edit = prefs.edit()
+                when (which) {
+                    0 -> edit.putBoolean(AutoWatch.KEY_ENABLED, false)
+                    1 -> edit.putBoolean(AutoWatch.KEY_ENABLED, true).putString(AutoWatch.KEY_CAR_BT, "")
+                    else -> edit.putBoolean(AutoWatch.KEY_ENABLED, true).putString(AutoWatch.KEY_CAR_BT, bonded[which - 2].address)
+                }
+                edit.apply()
+                d.dismiss()
+                Stats.track("vigilancia_auto", mapOf("evento" to if (which == 0) "desactivada" else "activada",
+                    "desde" to "menu", "modo" to when (which) { 0 -> "ninguno"; 1 -> "al_encender"; else -> "bluetooth_coche" }))
+                if (which == 0) {
+                    toast("Vigilancia automática desactivada")
+                } else {
+                    askNotificationPermissionOnce()
+                    if (!Popup.canShow(this)) {
+                        prefs.edit().remove("overlay_asked").apply()
+                        askOverlayPermissionForAutoWatch()
+                    }
+                    toast(if (which == 1) "Vigilará sola cada vez que se encienda la pantalla"
+                        else "Vigilará sola cuando el móvil se conecte al coche")
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+        if (!prefs.getBoolean("auto_watch_info", false)) {
+            prefs.edit().putBoolean("auto_watch_info", true).apply()
+            AlertDialog.Builder(this)
+                .setTitle("¿Qué es la vigilancia automática?")
+                .setMessage("Sin abrir la app, nando_OBD2 se conecta sola al adaptador y vigila en segundo plano:\n\n" +
+                    "• Regeneración del FAP (con el progreso en el cuadro si tienes vLinker)\n" +
+                    "• Temperatura del motor y termostato\n" +
+                    "• Embrague pisado en paradas largas\n\n" +
+                    "Verás una notificación fija «Vigilancia automática». Al abrir la app, ella toma el relevo con todos los datos. " +
+                    "Para dejar el adaptador a otra app usa «Liberar OBD» en la notificación.\n\n" +
+                    "En el móvil gasta algo de batería mientras está conectado al coche y se para al desconectarse.")
+                .setPositiveButton("Entendido", null)
+                .show()
+        }
+    }
+
+    /**
+     * En el segundo arranque de la app en una pantalla de coche, propone la vigilancia automática
+     * (sin abrir la app). Solo una vez; si aún no se ha elegido adaptador, espera a otro arranque.
+     */
+    private fun proposeAutoWatchLater() {
+        val launches = prefs.getInt(KEY_LAUNCHES, 0) + 1
+        prefs.edit().putInt(KEY_LAUNCHES, launches).apply()
+        if (launches < 2 || !looksLikeHeadUnit() || AutoWatch.enabled(this)) return
+        if (prefs.getBoolean(KEY_AUTO_WATCH_PROPOSED, false) || prefs.getString("last_device", null) == null) return
+        if (TestDevice.isRobot(this)) return
+        window.decorView.postDelayed({
+            if (isFinishing || isDestroyed || AutoWatch.enabled(this)) return@postDelayed
+            prefs.edit().putBoolean(KEY_AUTO_WATCH_PROPOSED, true).apply()
+            Stats.track("vigilancia_auto", mapOf("evento" to "propuesta_mostrada"))
+            AlertDialog.Builder(this)
+                .setTitle("🚗 ¿Vigilar sin abrir la app?")
+                .setMessage("Cada vez que se encienda esta pantalla, nando_OBD2 puede conectarse sola al adaptador y vigilar " +
+                    "en segundo plano, sin que tengas que abrirla:\n\n" +
+                    "• Regeneración del FAP (y su progreso en el cuadro con vLinker)\n" +
+                    "• Temperatura del motor y termostato\n" +
+                    "• Embrague pisado en paradas largas\n\n" +
+                    "Verás una notificación fija. Se puede desactivar en Más ⋮ → Vehículo y herramientas → Vigilancia automática.")
+                .setPositiveButton("Activar") { _, _ ->
+                    prefs.edit().putBoolean(AutoWatch.KEY_ENABLED, true).putString(AutoWatch.KEY_CAR_BT, "").apply()
+                    Stats.track("vigilancia_auto", mapOf("evento" to "activada", "desde" to "propuesta"))
+                    askNotificationPermissionOnce()
+                    if (!Popup.canShow(this)) askOverlayPermissionForAutoWatch()
+                    toast("Vigilancia automática activada: vigilará sola cada vez que se encienda la pantalla")
+                }
+                .setNegativeButton("Ahora no") { _, _ ->
+                    Stats.track("vigilancia_auto", mapOf("evento" to "propuesta_rechazada"))
+                }
+                .show()
+        }, 6000)
+    }
+
+    /** Las ventanas flotantes necesitan el permiso de mostrarse encima de otras apps. */
+    private fun askOverlayPermissionForAutoWatch() {
+        AlertDialog.Builder(this)
+            .setTitle("Avisos flotantes")
+            .setMessage("Para que la vigilancia automática pueda mostrarte avisos encima de otras apps (navegador, música…), " +
+                "permite a nando_OBD2 «Mostrar sobre otras aplicaciones».")
+            .setPositiveButton("Dar permiso") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                } catch (e: ActivityNotFoundException) { }
+            }
+            .setNegativeButton("Ahora no", null)
+            .show()
+    }
+
     // ---------------------------------------------------------------- Invitación a la versión de Google Play
 
     /** Solo en la versión de GitHub: unos segundos después de abrir, como mucho una vez por semana. */
@@ -5082,6 +5226,9 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_GROUP_VEHICLE = 40
         private const val MENU_BRAND = 42
         private const val MENU_PLAY_STORE = 43
+        private const val MENU_AUTO_WATCH = 44
+        private const val KEY_LAUNCHES = "app_launches"
+        private const val KEY_AUTO_WATCH_PROPOSED = "auto_watch_proposed"
         private const val KEY_PLAY_INVITE_AT = "play_invite_at"
         private const val KEY_PLAY_INVITE_NEVER = "play_invite_never"
         private const val PLAY_INVITE_EVERY_MS = 7L * 24 * 3600 * 1000

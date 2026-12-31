@@ -50,10 +50,15 @@ class MonitorService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_STOP) {
+            AutoWatch.stop()
             running = false
             stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_AUTO) {
+            // Vigilancia automática: este servicio se conecta él mismo al coche, sin abrir la app
+            AutoWatch.start(this) { refresh(this) }
         }
         if (wakeLock == null) {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -72,6 +77,7 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        AutoWatch.stop()
         running = false
         try { wakeLock?.release() } catch (e: Exception) { }
         wakeLock = null
@@ -97,6 +103,7 @@ class MonitorService : Service() {
                 .setContentTitle("nando_OBD2")
                 .setContentText(
                     if (paused) "OBD libre hasta las ${ObdPause.untilText(ctx)} · el resto sigue vigilando"
+                    else if (AutoWatch.isRunning) "Vigilancia automática · ${AutoWatch.status}"
                     else "Vigilar en segundo plano avisos y posibles fallos"
                 )
                 .setStyle(
@@ -128,6 +135,21 @@ class MonitorService : Service() {
         private const val ID = 4242
 
         private const val ACTION_STOP = "es.nando.obdinsignia.MONITOR_STOP"
+        private const val ACTION_AUTO = "es.nando.obdinsignia.MONITOR_AUTO"
+
+        /**
+         * Vigilancia automática (al encender la pantalla del coche o al conectarse al Bluetooth del coche):
+         * el servicio se conecta solo al adaptador. Sin espera previa: lo llama el sistema, no la app.
+         */
+        fun startAuto(ctx: Context) {
+            if (!AutoWatch.enabled(ctx)) return
+            val app = ctx.applicationContext
+            try {
+                ContextCompat.startForegroundService(app, Intent(app, MonitorService::class.java).setAction(ACTION_AUTO))
+                running = true
+            } catch (e: Exception) {
+            }
+        }
         /** Espera antes de arrancar: al cambiar a pantalla dividida y volver, la app se para y vuelve en un instante. */
         private const val START_DELAY_MS = 1500L
 

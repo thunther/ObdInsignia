@@ -2,7 +2,14 @@ package es.nando.obdinsignia
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.aptabase.Aptabase
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 /** Arranque de la app: prepara las estadísticas anónimas (Aptabase). */
@@ -40,6 +47,7 @@ object Stats {
         } catch (t: Throwable) {
             ready = false
         }
+        flushIfOnline()
     }
 
     private fun prefs() = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -58,7 +66,11 @@ object Stats {
         return id
     }
 
-    /** Envía un evento si está permitido; nunca rompe la app si falla. */
+    /**
+     * Envía un evento si está permitido; nunca rompe la app si falla.
+     * Sin internet (pantallas de coche que no siempre tienen conexión) se guarda en una cola en el
+     * teléfono y se manda al volver la conexión, marcado como «diferido» con la hora real del evento.
+     */
     fun track(event: String, extra: Map<String, Any> = emptyMap()) {
         if (!ready || consent() != true) return
         if (TestDevice.isRobot(appCtx)) return   // robots de pruebas de Google: no cuentan
@@ -69,7 +81,63 @@ object Stats {
                 "canbus" to canbus
             )
             props.putAll(extra)
-            Aptabase.instance.trackEvent(event, props)
+            if (online()) {
+                flushIfOnline()
+                Aptabase.instance.trackEvent(event, props)
+            } else {
+                enqueue(event, props)
+            }
+        } catch (t: Throwable) {
+        }
+    }
+
+    // ---------------------------------------------------------------- Cola sin conexión
+
+    private const val KEY_QUEUE = "stats_queue"
+    private const val MAX_QUEUE = 300
+
+    private fun online(): Boolean = try {
+        val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    } catch (t: Throwable) {
+        true   // si no se puede saber, se intenta enviar como siempre
+    }
+
+    @Synchronized
+    private fun enqueue(event: String, props: Map<String, Any>) {
+        val queue = try { JSONArray(prefs().getString(KEY_QUEUE, "[]")) } catch (e: Exception) { JSONArray() }
+        queue.put(JSONObject().put("e", event).put("t", System.currentTimeMillis()).put("p", JSONObject(props)))
+        // Si se llena, se pierden los más antiguos
+        val trimmed = if (queue.length() > MAX_QUEUE) JSONArray().apply {
+            for (i in queue.length() - MAX_QUEUE until queue.length()) put(queue.get(i))
+        } else queue
+        prefs().edit().putString(KEY_QUEUE, trimmed.toString()).apply()
+    }
+
+    /** Manda los eventos guardados sin conexión (con «diferido», su hora y el retraso). */
+    @Synchronized
+    fun flushIfOnline() {
+        if (!ready || consent() != true) return
+        val raw = prefs().getString(KEY_QUEUE, null) ?: return
+        if (!online()) return
+        prefs().edit().remove(KEY_QUEUE).apply()
+        try {
+            val queue = JSONArray(raw)
+            val now = System.currentTimeMillis()
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
+            for (i in 0 until queue.length()) {
+                val o = queue.getJSONObject(i)
+                val t = o.getLong("t")
+                val p = o.getJSONObject("p")
+                val props = mutableMapOf<String, Any>()
+                for (k in p.keys()) props[k] = p.get(k)
+                props["diferido"] = "si"
+                props["hora_evento"] = fmt.format(Date(t))
+                props["retraso_min"] = ((now - t) / 60_000).toInt()
+                Aptabase.instance.trackEvent(o.getString("e"), props)
+            }
         } catch (t: Throwable) {
         }
     }
