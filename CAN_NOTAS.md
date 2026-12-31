@@ -60,3 +60,20 @@ Versión genérica para chips STN con MS-CAN (OBDLink MX+/EX…), **sin probar**
 Coches donde se ha visto el texto en el cuadro con vLinker MC: **Insignia A 2010 (A20DTH)** y **Astra J 2010** (27/12/2026, `W0LPE6EF5A…`). Límite comprobado: 59 bytes de texto. Ancho de línea: el propio coche escribe «Control autom. d.» (17 caracteres, letra proporcional); usamos 16 como máximo.
 
 Prueba de longitud (27/12/2026, Insignia): 47 bytes de texto se ven, **60 bytes sale en blanco**, 67 en blanco. **Confirmado: el cuadro admite 64 bytes en total** (5 de cabecera `02 01 02 02 00` + **59 de texto**); 59 se ve. 16 caracteres por línea («bytes: si lo ves») caben con margen, y los dos puntos se ven bien.
+
+## Módulos del Insignia A (OPL Monitor + vLinker, 30/12/2026)
+| Bus | Id petición → respuesta | Módulo |
+|---|---|---|
+| HS | 7E0 → 7E8 | Motor |
+| HS | 241 → 641 | Carrocería (BCM) |
+| HS | 242 → 642 | Dirección asistida |
+| HS | 243 → 643 | Frenos ABS/ESP |
+| HS | 249 → 649 | Faros (luces adaptativas) |
+| HS | 254 → 654 | Freno de estacionamiento eléctrico |
+| MS | 247 → 647 | Airbag |
+| MS | 24C → 64C | Cuadro de instrumentos |
+| MS | 251 → 651 | Climatizador |
+| MS | 259 → 659 | Ayuda al aparcamiento |
+| MS | 25F → 65F | «Module 73» en OPL (sin identificar) |
+
+Lectura: `1A90` (VIN), `1A97`, `1ACB`/`1ACC`/`1AC1` (números de pieza y software), `1A9A`, `1A99` (fecha de programación) y averías `03A98112` (respuesta por `5xx`). En MS-CAN, OPL usa `ST P 63` + `VT SWGP GR1, BZF1` (y `GR0` al volver).

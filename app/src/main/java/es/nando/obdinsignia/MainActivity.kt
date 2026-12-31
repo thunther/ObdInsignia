@@ -4027,19 +4027,14 @@ class MainActivity : AppCompatActivity() {
     /** Módulo encontrado: id de petición, dirección GM (-1 si no se sabe), bus de confort y sus códigos. */
     private data class FoundModule(val id: Int, val address: Int, val msCan: Boolean, val codes: List<Pair<Int, Int>>?)
 
-    /** Nombre por la dirección de diagnóstico GM (la misma en todos los Opel/GM de esa época). */
-    private fun moduleName(id: Int, address: Int): String = when (address) {
-        0x11 -> "Motor (ECM)"
-        0x18 -> "Cambio automático (TCM)"
-        0x28 -> "Frenos ABS/ESP (EBCM)"
-        0x32 -> "Dirección asistida"
-        0x40 -> "Carrocería (BCM)"
-        0x58 -> "Airbag (SDM)"
-        0x60 -> "Cuadro de instrumentos"
-        0x99 -> "Climatizador"
-        0xBB -> "Ayuda al aparcamiento"
-        else -> String.format("Módulo 0x%03X", id) + if (address >= 0) String.format(" (dir. %02X)", address) else ""
-    }
+    /**
+     * Nombre del módulo: por la dirección de diagnóstico GM (la misma en todos los Opel/GM de esa época)
+     * o, si no se sabe, por el id de petición (comprobado con OPL Monitor en el Insignia, 30/12/2026).
+     */
+    private fun moduleName(id: Int, address: Int): String = GM_MODULE_BY_ADDRESS[address] ?: GM_MODULE_BY_ID[id]
+        ?: (String.format("Módulo 0x%03X", id) + if (address >= 0) String.format(" (dir. %02X)", address) else "")
+
+    private fun isKnownModule(id: Int, address: Int) = address in GM_MODULE_BY_ADDRESS || id in GM_MODULE_BY_ID
 
     private fun addModuleView(
         box: LinearLayout,
@@ -4050,7 +4045,7 @@ class MainActivity : AppCompatActivity() {
         val moduleId = module.id
         val codes = module.codes
         val title = moduleName(module.id, module.address) +
-            (if (module.address in listOf(0x11, 0x18, 0x28, 0x32, 0x40, 0x58, 0x60, 0x99, 0xBB)) String.format("  · 0x%03X", module.id) else "") +
+            (if (isKnownModule(module.id, module.address)) String.format("  · 0x%03X", module.id) else "") +
             if (module.msCan) "  · bus de confort" else ""
         box.addView(makeText(title, 18f, 0xFFFF9800.toInt()).apply {
             gravity = Gravity.START
@@ -5155,5 +5150,38 @@ class MainActivity : AppCompatActivity() {
 
         /** Direcciones GMLAN de petición que se prueban (respuestas en +0x400) */
         private val GMLAN_REQUEST_IDS = 0x240..0x25F
+
+        /** Módulos GM por dirección de diagnóstico (respuesta a $1A B0) */
+        private val GM_MODULE_BY_ADDRESS = mapOf(
+            0x11 to "Motor (ECM)",
+            0x18 to "Cambio automático (TCM)",
+            0x28 to "Frenos ABS/ESP (EBCM)",
+            0x32 to "Dirección asistida",
+            0x40 to "Carrocería (BCM)",
+            0x58 to "Airbag (SDM)",
+            0x60 to "Cuadro de instrumentos",
+            0x99 to "Climatizador",
+            0xBB to "Ayuda al aparcamiento"
+        )
+
+        /**
+         * Módulos GM por id de petición en el Insignia A (OPL Monitor + vLinker, 30/12/2026).
+         * Bus principal (HS-CAN): 7E0, 241, 242, 243, 249, 254. Bus de confort (MS-CAN): 247, 24C, 251, 259, 25F.
+         */
+        private val GM_MODULE_BY_ID = mapOf(
+            0x7E0 to "Motor (ECM)",
+            0x7E2 to "Cambio automático (TCM)",
+            0x241 to "Carrocería (BCM)",
+            0x242 to "Dirección asistida",
+            0x243 to "Frenos ABS/ESP (EBCM)",
+            0x244 to "Radio / infoentretenimiento",
+            0x247 to "Airbag (SDM)",
+            0x249 to "Faros (luces adaptativas)",
+            0x24C to "Cuadro de instrumentos",
+            0x251 to "Climatizador",
+            0x254 to "Freno de estacionamiento eléctrico",
+            0x259 to "Ayuda al aparcamiento",
+            0x25F to "Módulo 25F (OPL: «Module 73»)"
+        )
     }
 }

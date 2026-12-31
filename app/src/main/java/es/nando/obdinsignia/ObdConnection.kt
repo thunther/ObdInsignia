@@ -501,7 +501,12 @@ class ObdConnection(private val device: BluetoothDevice) {
      */
     @Synchronized
     fun useMsCan(on: Boolean): Boolean = try {
+        // vLinker: OPL Monitor añade «VT SWGP GR1, BZF1» al leer los módulos del bus de confort
+        // y «GR0» al volver (registro del 30/12/2026, cuadro, climatizador, airbag, aparcamiento)
+        val vlinker = vtId.contains("vLinker", ignoreCase = true)
+        if (!on && vlinker) sendQuiet("VT SWGP GR0, BZF1")
         val r = send(if (on) "STP63" else "ATSP6", 2000)
+        if (on && vlinker) sendQuiet("VT SWGP GR1, BZF1")
         currentHeader = null
         r.contains("OK")
     } catch (e: Exception) {
