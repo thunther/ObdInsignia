@@ -414,6 +414,7 @@ class MainActivity : AppCompatActivity() {
                     add(0, MENU_CANDIDATES, 1, "Valores detectados (ayúdame a identificarlos)")
                     add(0, MENU_CAN_LOG, 2, if (canbusRunning) "Registro CAN: ayúdame a mejorar la app" else "Registro CAN (modo prueba)")
                 }
+                if (BuildConfig.SELF_UPDATE) menu.add(0, MENU_PLAY_STORE, 1, "📲 Pasarme a la versión de Google Play")
                 menu.add(0, MENU_ADD_PID, 2, "Añadir PID")
                 menu.add(0, MENU_OBD_PAUSE, 3,
                     if (ObdPause.isPaused(this@MainActivity)) "Reanudar OBD (libre hasta las ${ObdPause.untilText(this@MainActivity)})"
@@ -461,6 +462,7 @@ class MainActivity : AppCompatActivity() {
                         MENU_FAST_READ -> toggleFastRead()
                         MENU_DIC -> showDicSettings()
                         MENU_BRAND -> showBrandSettings()
+                        MENU_PLAY_STORE -> showPlayStoreInvite(fromMenu = true)
                         MENU_BG_WATCH -> {
                             if (backgroundWatchEnabled()) {
                                 confirmDisableBackgroundWatch()
@@ -525,6 +527,7 @@ class MainActivity : AppCompatActivity() {
         startCanbusIfEnabled()
         checkForUpdates()
         startPeriodicUpdateCheck()
+        invitePlayStoreLater()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -4831,6 +4834,64 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- Invitación a la versión de Google Play
+
+    /** Solo en la versión de GitHub: unos segundos después de abrir, como mucho una vez por semana. */
+    private fun invitePlayStoreLater() {
+        if (!BuildConfig.SELF_UPDATE || TestDevice.isRobot(this)) return
+        if (prefs.getBoolean(KEY_PLAY_INVITE_NEVER, false)) return
+        if (System.currentTimeMillis() - prefs.getLong(KEY_PLAY_INVITE_AT, 0L) < PLAY_INVITE_EVERY_MS) return
+        window.decorView.postDelayed({ if (!isFinishing && !isDestroyed) showPlayStoreInvite(fromMenu = false) }, 8000)
+    }
+
+    private fun showPlayStoreInvite(fromMenu: Boolean) {
+        prefs.edit().putLong(KEY_PLAY_INVITE_AT, System.currentTimeMillis()).apply()
+        Stats.track("invitacion_play", mapOf("accion" to "mostrada", "desde" to if (fromMenu) "menu" else "inicio"))
+        AlertDialog.Builder(this)
+            .setTitle("📲 nando_OBD2 ya está en Google Play")
+            .setMessage("Te recomendamos pasarte a la versión de Google Play: se actualiza sola desde la tienda, " +
+                "Google la revisa antes de publicarla y no necesita permiso para instalar apps de fuera.\n\n" +
+                "Ojo: Android no deja actualizar de una a otra porque van firmadas distinto. Al pulsar " +
+                "«Ir a Google Play» se abre la ficha de la app y Android te pedirá desinstalar esta versión; " +
+                "después pulsa «Instalar» en Play.\n\n" +
+                "Se pierden los ajustes de esta versión (casillas, calibraciones, viajes). " +
+                "Si añadiste PIDs propios, guárdalos antes en Más ⋮ → Vehículo y herramientas → Importar / exportar PIDs.")
+            .setPositiveButton("Ir a Google Play") { _, _ -> goToPlayStore() }
+            .setNegativeButton("Ahora no") { _, _ ->
+                Stats.track("invitacion_play", mapOf("accion" to "ahora_no"))
+            }
+            .apply {
+                if (!fromMenu) setNeutralButton("No volver a mostrar") { _, _ ->
+                    prefs.edit().putBoolean(KEY_PLAY_INVITE_NEVER, true).apply()
+                    Stats.track("invitacion_play", mapOf("accion" to "nunca"))
+                    toast("Vale. Siempre puedes pasarte desde Más ⋮ → «Pasarme a la versión de Google Play»")
+                }
+            }
+            .show()
+    }
+
+    /**
+     * Abre la ficha de Play y, encima, el aviso de Android para desinstalar esta versión: así, al
+     * desinstalar, queda a la vista la ficha lista para pulsar «Instalar». Se lanzan juntas porque
+     * con la app ya en segundo plano Android no dejaría abrir el segundo aviso.
+     */
+    private fun goToPlayStore() {
+        Stats.track("invitacion_play", mapOf("accion" to "ir_a_play"))
+        val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$packageName"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val uninstall = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
+        val store = if (market.resolveActivity(packageManager) != null) market else web
+        try {
+            startActivities(arrayOf(store, uninstall))
+        } catch (e: ActivityNotFoundException) {
+            try { startActivity(web) } catch (e2: ActivityNotFoundException) {
+                toast("No se puede abrir Google Play en este dispositivo")
+            }
+        }
+    }
+
     private fun checkForUpdates() {
         if (!BuildConfig.SELF_UPDATE) return   // versión Google Play: se actualiza desde la tienda
         if (updateDialogShown) return
@@ -5020,6 +5081,10 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_DIC = 31
         private const val MENU_GROUP_VEHICLE = 40
         private const val MENU_BRAND = 42
+        private const val MENU_PLAY_STORE = 43
+        private const val KEY_PLAY_INVITE_AT = "play_invite_at"
+        private const val KEY_PLAY_INVITE_NEVER = "play_invite_never"
+        private const val PLAY_INVITE_EVERY_MS = 7L * 24 * 3600 * 1000
         private const val MENU_GROUP_IMPROVE = 41
         private const val DIC_REFRESH_MS = 2500L
         private const val DIC_FINAL_MS = 12_000L
