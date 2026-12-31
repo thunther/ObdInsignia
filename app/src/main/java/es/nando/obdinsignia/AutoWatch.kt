@@ -34,9 +34,11 @@ object AutoWatch {
     private const val CHANNEL = "auto_watch_alerts"
     private const val ALERT_ID = 4343
     private const val POLL_MS = 3000L
-    private const val RETRY_MS = 20_000L
+    private const val RETRY_MS = 10_000L
     private const val DIC_REFRESH_MS = 2500L
 
+    /** La app está abierta (ella lleva la conexión): la vigilancia automática no arranca */
+    @Volatile var appOpen = false
     @Volatile private var job: Job? = null
     @Volatile private var conn: ObdConnection? = null
     @Volatile var status: String = ""
@@ -72,9 +74,17 @@ object AutoWatch {
                     conn?.close()
                     conn = null
                 }
-                delay(RETRY_MS)
+                // Espera al siguiente intento; al despertar la pantalla se adelanta ([wakeUp])
+                withTimeoutOrNull(RETRY_MS) { wake.receive() }
             }
         }
+    }
+
+    private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /** La pantalla ha despertado o ha vuelto el Bluetooth: reintenta la conexión sin esperar. */
+    fun wakeUp() {
+        if (isRunning && conn == null) wake.trySend(Unit)
     }
 
     /** Para la vigilancia y espera a que suelte el adaptador (Bluetooth solo admite una conexión). */

@@ -523,6 +523,8 @@ class MainActivity : AppCompatActivity() {
             this, obdPauseReceiver, android.content.IntentFilter(ObdPause.ACTION_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED
         )
         startObdWatch()
+        registerWakeReceiver()
+        AutoWatch.appOpen = true
         startSunWatch()
         if (ObdPause.isPaused(this)) setStatus("OBD libre hasta las ${ObdPause.untilText(this)}")
         else ensureBluetooth { autoConnect() }
@@ -544,6 +546,8 @@ class MainActivity : AppCompatActivity() {
             prefs.getString(AutoWatch.KEY_CAR_BT, "").isNullOrEmpty() && connection != null
         if (!isChangingConfigurations && !handOver) MonitorService.stop(this)
         try { unregisterReceiver(obdPauseReceiver) } catch (e: Exception) { }
+        try { unregisterReceiver(wakeReceiver) } catch (e: Exception) { }
+        if (!isChangingConfigurations) AutoWatch.appOpen = false
         stopCanbus(updateUi = false)
         pollJob?.cancel()
         connection?.close()
@@ -2736,6 +2740,7 @@ class MainActivity : AppCompatActivity() {
                 delay(500)
             }
             val conn = ObdConnection(device)
+            userDisconnected = false
             try {
                 conn.connect()
                 connection = conn
@@ -2769,6 +2774,9 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 connection = null
                 conn.close()
+                // Conexión perdida sin que el usuario la cortara (la pantalla se durmió, se apagó el coche,
+                // se fue el Bluetooth…): se vuelve a intentar sola hasta que el adaptador responda
+                if (!userDisconnected && !ObdPause.isPaused(this@MainActivity)) retryObd = true
                 runOnUiThread { connectButton.text = "Conectar" }
                 resetOilLamps()
                 oilSensorOk = false
@@ -2927,7 +2935,39 @@ class MainActivity : AppCompatActivity() {
 
     /** Tras una pausa se intenta reconectar cada minuto hasta que el vLinker quede libre. */
     @Volatile private var retryObd = false
+    /** El usuario pulsó Desconectar: entonces no se reconecta sola */
+    @Volatile private var userDisconnected = false
     private var obdWatchJob: Job? = null
+
+    /**
+     * Las pantallas del coche no se apagan: duermen al quitar el contacto y despiertan al darlo, sin
+     * reiniciarse. Al despertar (pantalla encendida o Bluetooth de nuevo activo) se reconecta al adaptador.
+     */
+    private val wakeReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) {
+            if (i.action == android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED &&
+                i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1) != android.bluetooth.BluetoothAdapter.STATE_ON
+            ) return
+            if (userDisconnected || connection != null) return
+            retryObd = true
+            lifecycleScope.launch {
+                delay(4000)   // el Bluetooth tarda unos segundos en estar listo tras despertar
+                reconnectIfNeeded()
+            }
+        }
+    }
+
+    private fun registerWakeReceiver() {
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+        }
+        try {
+            ContextCompat.registerReceiver(this, wakeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        } catch (e: Exception) {
+        }
+    }
 
     private val obdPauseReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: Intent) = applyObdPause()
@@ -2948,7 +2988,7 @@ class MainActivity : AppCompatActivity() {
         if (obdWatchJob?.isActive == true) return
         obdWatchJob = lifecycleScope.launch {
             while (isActive) {
-                delay(60_000)
+                delay(15_000)
                 val until = ObdPause.until(this@MainActivity)
                 if (until > 0 && System.currentTimeMillis() >= until) {
                     ObdPause.resume(this@MainActivity)   // fin de la pausa: avisa y reconecta
@@ -3070,6 +3110,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun disconnect() {
+        userDisconnected = true
+        retryObd = false
         pollJob?.cancel()
         connection?.close()
         setStatus("Desconectado")

@@ -56,9 +56,20 @@ class MonitorService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_AUTO) {
+        // intent == null: Android ha vuelto a crear el servicio tras cerrarlo (p. ej. al dormir la pantalla)
+        val auto = intent?.action == ACTION_AUTO || (intent == null && AutoWatch.enabled(this) &&
+            getSharedPreferences("obd", MODE_PRIVATE).getString(AutoWatch.KEY_CAR_BT, "").isNullOrEmpty())
+        if (auto && AutoWatch.appOpen) {
+            // La app está abierta y ya lleva ella la conexión
+            stopForegroundCompat()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (auto) {
+            running = true
             // Vigilancia automática: este servicio se conecta él mismo al coche, sin abrir la app
             AutoWatch.start(this) { refresh(this) }
+            registerWake()
         }
         if (wakeLock == null) {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -67,7 +78,27 @@ class MonitorService : Service() {
                 acquire(6 * 60 * 60 * 1000L)   // como mucho 6 h seguidas
             }
         }
-        return START_NOT_STICKY
+        // En vigilancia automática, si Android cierra el servicio, lo vuelve a crear él solo
+        return if (auto) START_STICKY else START_NOT_STICKY
+    }
+
+    /** Al despertar la pantalla del coche, la vigilancia automática reintenta enseguida la conexión. */
+    private var wakeReceiver: android.content.BroadcastReceiver? = null
+
+    private fun registerWake() {
+        if (wakeReceiver != null) return
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) = AutoWatch.wakeUp()
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+        }
+        try {
+            ContextCompat.registerReceiver(this, r, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            wakeReceiver = r
+        } catch (e: Exception) {
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -77,6 +108,8 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        wakeReceiver?.let { try { unregisterReceiver(it) } catch (e: Exception) { } }
+        wakeReceiver = null
         AutoWatch.stop()
         running = false
         try { wakeLock?.release() } catch (e: Exception) { }
