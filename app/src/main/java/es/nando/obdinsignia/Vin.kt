@@ -65,6 +65,7 @@ object Vin {
     private val WMI = mapOf(
         "W0L" to ("Opel" to "Alemania"), "W0V" to ("Opel" to "Alemania"), "W0S" to ("Opel" to "Alemania"),
         "VSX" to ("Opel" to "España"), "SCC" to ("Lotus" to "Reino Unido"),
+        "LGX" to ("BYD" to "China"), "LC0" to ("BYD" to "China"),
         "WVW" to ("Volkswagen" to "Alemania"), "WV1" to ("Volkswagen Comerciales" to "Alemania"),
         "WV2" to ("Volkswagen Comerciales" to "Alemania"), "WAU" to ("Audi" to "Alemania"), "WUA" to ("Audi" to "Alemania"),
         "WBA" to ("BMW" to "Alemania"), "WBS" to ("BMW M" to "Alemania"), "WMW" to ("Mini" to "Reino Unido"),

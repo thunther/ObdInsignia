@@ -94,7 +94,7 @@ data class CustomPid(
 object CustomPidStore {
     private const val PREFS = "obd"
     private const val KEY = "custom_pids"
-    private const val KEY_DEFAULTS = "defaults_v10"
+    private const val KEY_DEFAULTS = "defaults_v11"
 
     /** PIDs de la primera versión, que no responden en el Insignia: se retiran al actualizar. */
     private val WHEEL_COMMANDS = setOf("224051", "224052", "224053", "224054")
@@ -169,6 +169,35 @@ object CustomPidStore {
         CustomPid("Tensión sensor presión A/C", "7E0", "221144", "A*5/255", "V")
     )
 
+    /**
+     * Batería de alta tensión de los eléctricos e híbridos enchufables BYD (BMS, cabecera 7E7 → 7EF; valores
+     * con el byte bajo primero). Comprobados con Car Scanner en un BYD Atto 3 (registro Bluetooth, 01/01/2027).
+     * Solo se muestran en la pestaña «Batería EV», que sale solo si el coche es eléctrico.
+     */
+    val EV_BYD = listOf(
+        CustomPid("Carga batería HV", "7E7", "220005", "A", "%"),
+        CustomPid("Tensión batería HV", "7E7", "220008", "B*256+A", "V"),
+        CustomPid("Corriente batería HV", "7E7", "220009", "(B*256+A-5000)/10", "A"),
+        CustomPid("Temp. media batería HV", "7E7", "220032", "A-40", "°C"),
+        CustomPid("Temp. celda más fría", "7E7", "22002F", "A-40", "°C"),
+        CustomPid("Temp. celda más caliente", "7E7", "220031", "A-40", "°C"),
+        CustomPid("Tensión celda más baja", "7E7", "22002B", "(B*256+A)/1000", "V"),
+        CustomPid("Tensión celda más alta", "7E7", "22002D", "(B*256+A)/1000", "V"),
+        CustomPid("Capacidad actual batería", "7E7", "221FFC", "(D*256+C)/100", "Ah"),
+        CustomPid("Capacidad de fábrica", "7E7", "221FFE", "(D*256+C)/100", "Ah"),
+        CustomPid("Potencia máx. de carga", "7E7", "22000A", "(B*256+A)/10", "kW"),
+        CustomPid("Potencia máx. de descarga", "7E7", "22000E", "(B*256+A)/10", "kW"),
+        CustomPid("Ciclos de carga", "7E7", "22000B", "B*256+A", ""),
+        CustomPid("Energía cargada total", "7E7", "220011", "B*256+A", "kWh"),
+        CustomPid("Energía gastada total", "7E7", "220012", "B*256+A", "kWh"),
+        // Centralita de potencia (PDC, 7E2 → 7EA)
+        CustomPid("Temp. refrigerante EV", "7E2", "220019", "A-40", "°C"),
+        CustomPid("Tensión batería 12 V", "7E2", "22021B", "(B*256+A)/10", "V")
+    )
+
+    /** Dato de la batería de un eléctrico (pestaña «Batería EV»). */
+    fun isEv(c: CustomPid) = EV_BYD.any { it.header.equals(c.header, true) && it.command.equals(c.command, true) }
+
     /** PID que la app ya conoce con esa cabecera y comando (para nombrar solos los que encuentra el escáner). */
     fun known(header: String, command: String): CustomPid? =
         DEFAULTS.firstOrNull { it.header.equals(header, true) && it.command.equals(command, true) }
@@ -186,7 +215,9 @@ object CustomPidStore {
 
         // Al actualizar: quitamos los PIDs antiguos y añadimos los nuevos que no estén ya
         val kept = fixed.filter { it.command !in OLD_DEFAULT_COMMANDS }
-        val merged = kept + DEFAULTS.filter { d -> kept.none { it.command == d.command } }
+        val merged = kept + (DEFAULTS + EV_BYD).filter { d ->
+            kept.none { it.command.equals(d.command, true) && it.header.equals(d.header, true) }
+        }
         save(ctx, merged)
         prefs.edit().putBoolean(KEY_DEFAULTS, true).apply()
         return merged

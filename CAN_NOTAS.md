@@ -77,3 +77,29 @@ Prueba de longitud (27/12/2026, Insignia): 47 bytes de texto se ven, **60 bytes 
 | MS | 25F → 65F | «Module 73» en OPL (sin identificar) |
 
 Lectura: `1A90` (VIN), `1A97`, `1ACB`/`1ACC`/`1AC1` (números de pieza y software), `1A9A`, `1A99` (fecha de programación) y averías `03A98112` (respuesta por `5xx`). En MS-CAN, OPL usa `ST P 63` + `VT SWGP GR1, BZF1` (y `GR0` al volver).
+
+## BYD Atto 3 (eléctrico, 2023) — Car Scanner, 01/01/2027
+
+VIN `LGXCE4CB2P…` (WMI `LGX` = BYD). CAN 11 bit 500k (protocolo 6). Modo 01 casi vacío: `0100` → `00 08 00 00` (solo el 0D, velocidad), y una segunda centralita (`7EB`) contesta `7F 01 22` a todo. No hay RPM, refrigerante, etc. por OBD estándar.
+
+Datos propios: `22` + DID, valores **little-endian** (byte bajo primero).
+
+| Centralita | DID | Dato | Fórmula |
+|---|---|---|---|
+| BMS `7E7 → 7EF` | 220005 | SoC batería | A % |
+| | 220008 | Tensión total | (B·256+A) V |
+| | 220009 | Corriente | ((B·256+A) − 5000) / 10 A |
+| | 22000A / 22000E | Potencia máx. carga / descarga | (B·256+A) / 10 kW |
+| | 22000B | Nº de cargas | B·256+A |
+| | 220004 | Veces sin potencia completa | B·256+A |
+| | 22000F / 220010 | Ah acumulados carga / descarga | C·65536+B·256+A |
+| | 220011 / 220012 | kWh acumulados carga / descarga | B·256+A |
+| | 22002A…220032 | Celda mín./máx. (nº A+1, tensión (B·256+A) mV, temp. A−40 °C), temp. media | |
+| | 22016C…2201BB | Lo mismo por módulo (10 módulos × 8 DID) | |
+| | 221FFC | SoC nominal y capacidad actual | (B·256+A)/100 % · (D·256+C)/100 Ah |
+| | 221FFE | SoC y capacidad de fábrica | ídem (152 Ah) → SOH = actual / fábrica |
+| | 222000 | Tensiones de celdas (multitrama) | |
+| PDC `7E2 → 7EA` | 220019 | Temp. agua | A − 40 °C |
+| | 220204 / 220205 | Temp. toma de carga DC 1/2 | A − 40 °C |
+| | 22021B | Tensión 12 V | (B·256+A) / 10 V |
+| EPS `783 → 78B` | 220003 | Ángulo del volante | (A·256+B) / 10 ° |

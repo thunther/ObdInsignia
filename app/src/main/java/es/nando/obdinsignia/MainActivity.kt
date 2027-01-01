@@ -120,6 +120,8 @@ class MainActivity : AppCompatActivity() {
     private var obdConnectedAt = 0L    // para las felicitaciones de Navidad y Año Nuevo
     /** El coche es Opel / Vauxhall / GM (GMLAN): si no, se ocultan las funciones exclusivas de la marca */
     @Volatile private var gmCar = true
+    /** Eléctrico o híbrido enchufable con batería que se puede leer (pestaña «Batería EV») */
+    @Volatile private var evCar = false
     /** Bastidor leído en esta conexión (para no pedirlo dos veces) */
     private var vinThisConnection: String? = null
     @Volatile private var dicTestText: String? = null
@@ -504,7 +506,7 @@ class MainActivity : AppCompatActivity() {
         customPids = CustomPidStore.load(this)
         currentScreen = prefs.getString("screen", SCREEN_MAIN)?.takeIf { it in SCREENS } ?: SCREEN_MAIN
         refreshBrand()
-        if (!gmCar && currentScreen in GM_SCREENS) currentScreen = SCREEN_MAIN
+        if (!screenAvailable(currentScreen)) currentScreen = SCREEN_MAIN
         showPinHint(currentScreen)
         placements = loadPlacements()
         pinned = loadPinned().map { blockKey(it) }.distinct()   // las ruedas sueltas pasan a ser el bloque
@@ -664,7 +666,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Fila de pestañas para cambiar de pantalla. */
     private fun addScreenTabs() {
-        val base = if (gmCar) SCREENS else SCREENS - GM_SCREENS
+        val base = SCREENS.filter { screenAvailable(it) }
         val screens = if (showCandidates) base + SCREEN_CAND else base
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for (id in screens) {
@@ -1583,7 +1585,10 @@ class MainActivity : AppCompatActivity() {
             stdNdSince.remove(key)
             return
         }
-        if (rpm == null || rpm < 400) {
+        // El coche dice que no lo tiene (0100/0120/…): cuenta aunque el motor no esté en marcha
+        // (los eléctricos, como el BYD, nunca dan RPM) y se oculta también si es de las fijas
+        val notAnnounced = stdNotAnnounced(key)
+        if (!notAnnounced && (rpm == null || rpm < 400)) {
             stdNdSince.remove(key)   // motor parado: no cuenta, y se empieza de cero al arrancar
             stdNd.remove(key)
             return
@@ -1592,13 +1597,38 @@ class MainActivity : AppCompatActivity() {
         val since = stdNdSince.getOrPut(key) { now }
         val n = (stdNd[key] ?: 0) + 1
         stdNd[key] = n
-        if (n < STD_ND_HIDE || now - since < STD_ND_MS || key in ALWAYS_SHOWN_STD) return
+        if (n < STD_ND_HIDE || now - since < STD_ND_MS || (key in ALWAYS_SHOWN_STD && !notAnnounced)) return
         stdNd.remove(key)
         stdNdSince.remove(key)
         stdHidden = stdHidden + key
         prefs.edit().putStringSet(KEY_STD_HIDDEN, HashSet(stdHidden)).apply()
         Stats.track("pid_estandar_oculto", mapOf("pid" to key))
         runOnUiThread { buildGrid() }
+    }
+
+    /** PID estándar (modo 01) que el coche dice tener, según 0100/0120/0140…; null = no se sabe. */
+    @Volatile private var stdAnnounced: Set<Int>? = null
+
+    /** Lee qué PID estándar dice tener el coche (cada bloque indica si hay otro detrás). */
+    private fun readStdSupport(conn: ObdConnection) {
+        val found = HashSet<Int>()
+        var base = 0
+        while (base <= 0xA0) {
+            val b = try { conn.query(STD_HEADER, String.format("01%02X", base), 3000) } catch (e: Exception) { null }
+            if (b == null || b.size < 4) break
+            for (i in 0 until 32) if ((b[i / 8] shr (7 - i % 8)) and 1 == 1) found += base + 1 + i
+            if (base + 0x20 !in found) break
+            base += 0x20
+        }
+        stdAnnounced = if (base == 0 && found.isEmpty()) null else found
+    }
+
+    private fun stdNotAnnounced(key: String): Boolean {
+        val known = stdAnnounced ?: return false
+        val cmd = StandardPids.ALL.firstOrNull { it.key == key }?.command ?: return false
+        if (!cmd.startsWith("01") || cmd.length != 4) return false
+        val pid = cmd.substring(2).toIntOrNull(16) ?: return false
+        return pid !in known
     }
 
     private fun resetUnsupported() {
@@ -1629,6 +1659,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun customHome(c: CustomPid): String = when {
+        CustomPidStore.isEv(c) -> SCREEN_EV
         c.command in FAP_COMMANDS -> SCREEN_FAP
         c.command in ENGINE_COMMANDS && c.header == "7E0" -> SCREEN_ENGINE
         c.header == "241" -> SCREEN_BAT
@@ -1656,7 +1687,9 @@ class MainActivity : AppCompatActivity() {
         val byCommand = DEFAULT_PIN_COMMANDS.mapNotNull { cmd -> customPids.firstOrNull { it.command == cmd }?.key }
         // Saturación FAP, km desde regeneración, batería, refrigerante, aire de admisión, combustible,
         // temperatura exterior (caja CANbus) y temperatura de escape
-        return listOf(byCommand.getOrNull(0), byCommand.getOrNull(1), KEY_VOLT, "coolant", "intake", "fuel",
+        // En los eléctricos (estas no salen en los demás): carga, corriente, temperatura y capacidad de la batería
+        val ev = EV_PIN_COMMANDS.mapNotNull { cmd -> customPids.firstOrNull { it.command == cmd && CustomPidStore.isEv(it) }?.key }
+        return ev + listOf(byCommand.getOrNull(0), byCommand.getOrNull(1), KEY_VOLT, "coolant", "intake", "fuel",
             "car_temp", byCommand.getOrNull(2)).filterNotNull()
     }
 
@@ -2764,9 +2797,12 @@ class MainActivity : AppCompatActivity() {
                 lastCoolantRead = 0L
                 runOnUiThread { askNotificationPermissionOnce() }
                 checkSameCar(conn, device.address)
+                readStdSupport(conn)
                 readVehicleOnce(conn, device.address)
                 probeBrandOnce(conn, device.address)
+                probeEvOnce(conn, device.address)
                 refreshBrand(rebuild = true)
+                checkEvReport(device.address)
                 resetFastStats()
                 pollLoop(conn, baroKpa)
             } catch (e: CancellationException) {
@@ -3041,6 +3077,7 @@ class MainActivity : AppCompatActivity() {
         val editor = prefs.edit()
             .remove(KEY_VIN_PREFIX + address)
             .remove(KEY_BRAND_PROBE + address)
+            .remove(KEY_EV_PROBE + address)
             .remove(KEY_GEARBOX_PREFIX + address)
             .remove(KEY_UNSUPPORTED)
             .remove(KEY_STD_HIDDEN)
@@ -3158,15 +3195,109 @@ class MainActivity : AppCompatActivity() {
         Stats.track("marca_detectada", mapOf("marca" to brand, "por" to "prueba"))
     }
 
-    /** Recalcula si es GM; con rebuild vuelve a montar las pestañas y casillas si ha cambiado. */
+    /** Recalcula si es GM y si es eléctrico; con rebuild vuelve a montar las pestañas y casillas si ha cambiado. */
     private fun refreshBrand(rebuild: Boolean = false) {
-        val gm = brandOf(currentAdapter.ifEmpty { prefs.getString("last_device", null) }) != BRAND_OTHER
-        val changed = gm != gmCar
+        val address = currentAdapter.ifEmpty { prefs.getString("last_device", null) }
+        val gm = brandOf(address) != BRAND_OTHER
+        val ev = isEvCar(address)
+        val changed = gm != gmCar || ev != evCar
         gmCar = gm
+        evCar = ev
         if (rebuild && changed) runOnUiThread {
-            if (!gmCar && currentScreen in GM_SCREENS) currentScreen = SCREEN_MAIN
+            if (!screenAvailable(currentScreen)) currentScreen = SCREEN_MAIN
             buildGrid()
         }
+    }
+
+    /** Pestañas según el coche: Frenos solo en Opel; Batería EV solo en eléctricos; FAP no en eléctricos. */
+    private fun screenAvailable(screen: String): Boolean = when (screen) {
+        in GM_SCREENS -> gmCar
+        SCREEN_EV -> evCar
+        SCREEN_FAP -> !evCar
+        else -> true
+    }
+
+    /**
+     * Eléctrico (o híbrido enchufable) con batería que se puede leer: por el bastidor de BYD o porque
+     * su gestor de batería (BMS 7E7) contesta. Se guarda por adaptador y se olvida al cambiar de coche.
+     */
+    private fun isEvCar(address: String?): Boolean {
+        if (address.isNullOrEmpty()) return false
+        val vin = prefs.getString(KEY_VIN_PREFIX + address, null)
+        if (!vin.isNullOrEmpty() && vin.take(3) in BYD_WMI) return true
+        return prefs.getString(KEY_EV_PROBE + address, null) == "si"
+    }
+
+    // ---------------------------------------------------------------- Registros de coches eléctricos
+
+    /** El usuario ha aceptado enviar la lectura del eléctrico: se hace en la siguiente vuelta de lectura */
+    @Volatile private var evReportWanted = false
+
+    /**
+     * Eléctrico (o coche sin RPM por OBD, que casi siempre es eléctrico): una vez por coche se envía al
+     * desarrollador una lectura de sus centralitas para añadir más modelos a la pestaña «Batería EV».
+     * Con las estadísticas aceptadas se hace sola (avisando); si no, se pregunta antes.
+     */
+    private fun checkEvReport(address: String) {
+        if (TestDevice.isRobot(this) || brandOf(address) == BRAND_GM) return
+        val noRpm = stdAnnounced?.let { 0x0C !in it } ?: false
+        if (!evCar && !noRpm) return
+        val fp = prefs.getString(KEY_CAR_FP + address, null) ?: return
+        val done = prefs.getStringSet(KEY_EV_REPORTS, emptySet()).orEmpty()
+        if (fp in done) return
+        prefs.edit().putStringSet(KEY_EV_REPORTS, HashSet(done + fp)).apply()   // solo una vez, se acepte o no
+        if (Stats.consent() == true) {
+            evReportWanted = true
+            return
+        }
+        runOnUiThread {
+            AlertDialog.Builder(this)
+                .setTitle("🔋 ¿Ayudas a mejorar la app para tu coche?")
+                .setMessage(
+                    "Parece un coche eléctrico. Si quieres, la app lee durante un minuto los datos de su batería y " +
+                        "centralitas y los envía al desarrollador para añadir tu modelo a la pestaña «Batería EV».\n\n" +
+                        "Solo se envían los valores leídos, la marca y el año (nunca el bastidor completo ni la ubicación)."
+                )
+                .setPositiveButton("Sí, enviar") { _, _ -> evReportWanted = true }
+                .setNegativeButton("No", null)
+                .show()
+        }
+    }
+
+    private fun runEvReport(conn: ObdConnection) {
+        val address = currentAdapter
+        val vin = prefs.getString(KEY_VIN_PREFIX + address, null)?.takeIf { it.isNotEmpty() }
+        val info = vin?.let { Vin.decode(it) }
+        val body = try { EvReport.run(conn) { setStatus(it) } } catch (e: Exception) { "Error: ${e.message}" }
+        setStatus("Conectado · enviando los datos del coche…")
+        val log = buildString {
+            append("COCHE ELÉCTRICO · ${if (evCar) "batería reconocida" else "sin RPM por OBD"}\n")
+            // Nunca el bastidor completo: solo fabricante y código de modelo
+            info?.let { append("VIN (sin número de serie): ${vin?.take(8)} · ${it.make} · ${it.modelYear ?: "?"}\n") }
+            append("Adaptador: $adapterName · ${conn.elmVersion} ${conn.stnId} ${conn.vtId}\n")
+            append("Dispositivo: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n\n")
+            append(body)
+        }
+        val note = "Eléctrico · ${info?.make ?: "?"} ${info?.modelYear ?: ""} · ${vin?.take(3) ?: "sin bastidor"}".trim()
+        val result = uploadCanLog(log, note)
+        val ok = result.startsWith("Registro enviado")
+        setStatus("Conectado")
+        runOnUiThread { toast(if (ok) "🔋 Datos del coche enviados al desarrollador. ¡Gracias!" else result) }
+        Stats.track("ev_registro", mapOf("enviado" to if (ok) "si" else "no", "byd" to if (evCar) "si" else "no",
+            "wmi" to (vin?.take(3) ?: "?")))
+    }
+
+    /** Solo en coches que no son Opel: se pregunta una vez al BMS de BYD por la carga de la batería. */
+    private fun probeEvOnce(conn: ObdConnection, address: String) {
+        if (prefs.getString(KEY_EV_PROBE + address, null) != null) return
+        if (!conn.isCan || brandOf(address) == BRAND_GM) return
+        // Carga entre 0 y 100 % y tensión de alta (más de 100 V): así no cuela otra centralita que conteste en 7E7
+        val soc = try { conn.query("7E7", "220005", 1500) } catch (e: Exception) { null }
+        val volts = if (soc != null && soc.isNotEmpty() && soc[0] in 0..100)
+            try { conn.query("7E7", "220008", 1500) } catch (e: Exception) { null } else null
+        val ev = volts != null && volts.size >= 2 && volts[1] * 256 + volts[0] in 100..1000
+        prefs.edit().putString(KEY_EV_PROBE + address, if (ev) "si" else "no").apply()
+        Stats.track("coche_electrico", mapOf("detectado" to if (ev) "si" else "no", "por" to "prueba_bms"))
     }
 
     private fun showBrandSettings() {
@@ -3189,7 +3320,7 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, current) { d, which ->
                 prefs.edit().putString(KEY_BRAND_OVERRIDE, values[which]).apply()
                 refreshBrand()
-                if (!gmCar && currentScreen in GM_SCREENS) currentScreen = SCREEN_MAIN
+                if (!screenAvailable(currentScreen)) currentScreen = SCREEN_MAIN
                 buildGrid()
                 d.dismiss()
             }
@@ -3572,6 +3703,10 @@ class MainActivity : AppCompatActivity() {
             if (consoleOpen || dtcOpen || scannerOpen || modulesOpen) {
                 delay(200)
                 continue
+            }
+            if (evReportWanted) {
+                evReportWanted = false
+                runEvReport(conn)
             }
 
             // Testigos de aceite: se revisan los códigos de avería cada 10 s
@@ -4206,7 +4341,8 @@ class MainActivity : AppCompatActivity() {
     /** La casilla de presión en bar no tiene sentido en motores con manocontacto. */
     private fun hiddenByVehicle(c: CustomPid) =
         (c.command == OIL_PRESSURE_CMD && oilSensorType == OilSensorType.SWITCH) ||
-            (!gmCar && isGmOnly(c))
+            (!gmCar && isGmOnly(c)) ||
+            (!evCar && CustomPidStore.isEv(c))
 
     /** Datos incluidos de serie que solo existen en Opel / GM (DIDs 22xxxx y módulos GMLAN 24x). Los PID que añade el usuario se respetan. */
     private fun isGmOnly(c: CustomPid) = c.header.startsWith("24") || CustomPidStore.known(c.header, c.command) != null
@@ -4972,6 +5108,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Registro de la vigilancia con los ajustes que influyen en que arranque sola (para enviarlo al desarrollador). */
+    @SuppressLint("MissingPermission")
+    private fun autoWatchReport(log: String): String {
+        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        val car = prefs.getString(AutoWatch.KEY_CAR_BT, "").orEmpty()
+        val bt = bluetoothAdapter()
+        return buildString {
+            appendLine("== Vigilancia automática ==")
+            appendLine("Activada: ${AutoWatch.enabled(this@MainActivity)} · modo: ${if (car.isEmpty()) "al encender la pantalla" else "al conectar al Bluetooth del coche"}")
+            appendLine("Pantalla de coche: ${looksLikeHeadUnit()} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("Adaptador: ${adapterName.ifEmpty { "?" }} · Bluetooth encendido: ${try { bt?.isEnabled } catch (e: Exception) { null }}")
+            appendLine("Sin optimización de batería: ${pm.isIgnoringBatteryOptimizations(packageName)} · ventanas flotantes: ${Popup.canShow(this@MainActivity)}")
+            appendLine("Ahora en marcha: ${AutoWatch.isRunning} · ${AutoWatch.status}")
+            appendLine()
+            append(log)
+        }
+    }
+
     /** Lo que ha hecho la vigilancia automática (para ver si arrancó al encender la pantalla y cuándo conectó). */
     private fun showAutoWatchLog() {
         val text = AutoWatch.logText(this).ifBlank { "Aún no ha arrancado nunca.\n\nSi la pantalla no la arranca al encenderse, " +
@@ -4984,6 +5138,12 @@ class MainActivity : AppCompatActivity() {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("Registro vigilancia", text))
                 toast("Registro copiado")
+            }
+            .setNegativeButton("Enviar al desarrollador") { _, _ ->
+                lifecycleScope.launch {
+                    val result = withContext(Dispatchers.IO) { uploadCanLog(autoWatchReport(text), "Registro de la vigilancia automática") }
+                    toast(result)
+                }
             }
             .show()
     }
@@ -5303,6 +5463,10 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_GEARBOX_PREFIX = "gearbox_"
         private const val KEY_BRAND_OVERRIDE = "brand_override"
         private const val KEY_BRAND_PROBE = "brand_probe_"
+        private const val KEY_EV_PROBE = "ev_probe_"
+        private const val KEY_EV_REPORTS = "ev_reports"
+        /** Fabricantes de bastidor de BYD (todos sus coches en Europa son eléctricos o híbridos enchufables) */
+        private val BYD_WMI = setOf("LGX", "LC0")
         private const val KEY_CAR_FP = "car_fp_"
         private const val KEY_STD_HIDDEN = "std_hidden"
         private const val STD_ND_HIDE = 8
@@ -5365,14 +5529,15 @@ class MainActivity : AppCompatActivity() {
         private const val SCREEN_OTHER = "other"
         private const val SCREEN_ENGINE = "engine"
         private const val SCREEN_CAND = "cand"
-        private val SCREENS = listOf(SCREEN_MAIN, SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
+        private const val SCREEN_EV = "ev"
+        private val SCREENS = listOf(SCREEN_MAIN, SCREEN_EV, SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
         private val SCREEN_NAMES = mapOf(
             SCREEN_MAIN to "Principal", SCREEN_FAP to "FAP", SCREEN_BAT to "Batería", SCREEN_ABS to "Frenos",
-            SCREEN_ENGINE to "Motor", SCREEN_OTHER to "Otros", SCREEN_CAND to "Detectados"
+            SCREEN_ENGINE to "Motor", SCREEN_OTHER to "Otros", SCREEN_CAND to "Detectados", SCREEN_EV to "Batería EV"
         )
 
         /** Secciones de origen de las casillas (la principal es solo una vista de las marcadas) */
-        private val SECTIONS = listOf(SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
+        private val SECTIONS = listOf(SCREEN_EV, SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
 
         /** PID estándar que van en la pantalla «Motor» */
         private val ENGINE_STD_KEYS = setOf("torque", "torque_dem", "torque_ref", "cact", "run_time", "dist_dtc", "ecu_volt")
@@ -5402,6 +5567,7 @@ class MainActivity : AppCompatActivity() {
 
         /** De fábrica en la principal: saturación FAP, km desde regeneración y vida del aceite (más batería, refrigerante, admisión y turbo) */
         private val DEFAULT_PIN_COMMANDS = listOf("223275", "223277", "22303A")
+        private val EV_PIN_COMMANDS = listOf("220005", "220009", "220032", "221FFC")
 
         /** Datos del FAP: van a su pantalla */
         private val FAP_COMMANDS = setOf(

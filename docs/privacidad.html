@@ -20,7 +20,7 @@
 <body>
 
 <h1>Política de privacidad de nando_OBD2</h1>
-<p class="fecha">Última actualización: 31 de diciembre de 2026 (estadísticas sin conexión)</p>
+<p class="fecha">Última actualización: 1 de enero de 2027 (coches eléctricos)</p>
 
 <p>nando_OBD2 es una aplicación para Android que lee datos del motor, del filtro de partículas (FAP), de la batería
 y de los frenos de un coche mediante un adaptador OBD2 Bluetooth y, si existe, el módulo CANbus de la pantalla del coche.
@@ -81,8 +81,12 @@ con más coches y pantallas. La dirección IP no se guarda.</p>
   <li><strong>Escáner de PIDs</strong>: al terminar un escaneo, si encuentra datos que la aplicación todavía no conoce. Se envían
   los valores leídos con el motor parado y en marcha. Si el usuario ha aceptado las estadísticas anónimas se envía automáticamente
   (avisando en pantalla); si no, se le pregunta antes.</li>
+  <li><strong>Coches eléctricos</strong>: la primera vez que se conecta a un coche eléctrico (o que no da revoluciones por OBD), una sola
+  vez por coche, se leen durante un minuto los datos de su batería y centralitas para añadir ese modelo a la pestaña «Batería EV».
+  Igual que con el escáner: si el usuario ha aceptado las estadísticas anónimas se envía automáticamente (avisando); si no, se le pregunta antes.
+  Se envían también el adaptador OBD usado y el registro de la vigilancia automática cuando el usuario pulsa «Enviar al desarrollador» en él.</li>
 </ul>
-<p>En ambos casos se añaden el identificador aleatorio de instalación, la versión de la aplicación, el modelo y la versión de Android
+<p>En todos los casos se añaden el identificador aleatorio de instalación, la versión de la aplicación, el modelo y la versión de Android
 del dispositivo y, si se ha leído, solo los 8 primeros caracteres del número de bastidor (fabricante y código de modelo),
 nunca el número de serie ni la ubicación. La dirección IP no se guarda. Los dispositivos de prueba automática de Google
 no envían nada.</p>
