@@ -45,6 +45,7 @@ class MonitorService : Service() {
             }
         } catch (e: Exception) {
             // Android no deja ponerlo en primer plano (permisos/restricciones): se para sin romper la app
+            if (intent?.action != ACTION_STOP) AutoWatch.log(this, "Android no dejó poner el servicio en primer plano: ${e.javaClass.simpleName}")
             running = false
             stopSelf()
             return START_NOT_STICKY
@@ -59,6 +60,7 @@ class MonitorService : Service() {
         // intent == null: Android ha vuelto a crear el servicio tras cerrarlo (p. ej. al dormir la pantalla)
         val auto = intent?.action == ACTION_AUTO || (intent == null && AutoWatch.enabled(this) &&
             getSharedPreferences("obd", MODE_PRIVATE).getString(AutoWatch.KEY_CAR_BT, "").isNullOrEmpty())
+        if (intent == null && auto) AutoWatch.log(this, "Android volvió a crear el servicio")
         if (auto && AutoWatch.appOpen) {
             // La app está abierta y ya lleva ella la conexión
             stopForegroundCompat()
@@ -68,7 +70,7 @@ class MonitorService : Service() {
         if (auto) {
             running = true
             // Vigilancia automática: este servicio se conecta él mismo al coche, sin abrir la app
-            AutoWatch.start(this) { refresh(this) }
+            AutoWatch.start(this, intent?.getStringExtra(EXTRA_ORIGIN) ?: "reinicio_servicio") { refresh(this) }
             registerWake()
         }
         if (wakeLock == null) {
@@ -169,18 +171,22 @@ class MonitorService : Service() {
 
         private const val ACTION_STOP = "es.nando.obdinsignia.MONITOR_STOP"
         private const val ACTION_AUTO = "es.nando.obdinsignia.MONITOR_AUTO"
+        private const val EXTRA_ORIGIN = "origin"
 
         /**
          * Vigilancia automática (al encender la pantalla del coche o al conectarse al Bluetooth del coche):
          * el servicio se conecta solo al adaptador. Sin espera previa: lo llama el sistema, no la app.
          */
-        fun startAuto(ctx: Context) {
+        fun startAuto(ctx: Context, origin: String) {
             if (!AutoWatch.enabled(ctx)) return
             val app = ctx.applicationContext
             try {
-                ContextCompat.startForegroundService(app, Intent(app, MonitorService::class.java).setAction(ACTION_AUTO))
+                ContextCompat.startForegroundService(
+                    app, Intent(app, MonitorService::class.java).setAction(ACTION_AUTO).putExtra(EXTRA_ORIGIN, origin)
+                )
                 running = true
             } catch (e: Exception) {
+                AutoWatch.log(app, "Android no dejó arrancar el servicio ($origin): ${e.javaClass.simpleName}")
             }
         }
         /** Espera antes de arrancar: al cambiar a pantalla dividida y volver, la app se para y vuelve en un instante. */

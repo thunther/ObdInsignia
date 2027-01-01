@@ -21,7 +21,8 @@ class BootReceiver : BroadcastReceiver() {
         val prefs = ctx.getSharedPreferences("obd", Context.MODE_PRIVATE)
         // Vigilancia automática activada por el usuario: se arranca el servicio (sin abrir la app)
         if (AutoWatch.enabled(ctx) && prefs.getString(AutoWatch.KEY_CAR_BT, "").isNullOrEmpty()) {
-            MonitorService.startAuto(ctx)
+            AutoWatch.log(ctx, "Pantalla encendida (${intent.action?.substringAfterLast('.')})")
+            MonitorService.startAuto(ctx, "encendido")
             return
         }
         if (!prefs.getBoolean("background_watch", isHeadUnit(ctx))) return

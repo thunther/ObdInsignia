@@ -35,6 +35,8 @@ object AutoWatch {
     private const val ALERT_ID = 4343
     private const val POLL_MS = 3000L
     private const val RETRY_MS = 10_000L
+    /** Tras activarse el Bluetooth, espera antes del primer intento */
+    private const val BT_SETTLE_MS = 6000L
     private const val DIC_REFRESH_MS = 2500L
 
     /** La app está abierta (ella lleva la conexión): la vigilancia automática no arranca */
@@ -49,13 +51,34 @@ object AutoWatch {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("obd", Context.MODE_PRIVATE)
 
+    // ---------------------------------------------------------------- Registro (para ver qué pasó)
+
+    private const val KEY_LOG = "auto_watch_log"
+    private const val LOG_LINES = 30
+
+    /** Apunta un paso con la hora (se ve en «Vigilancia automática» → «Ver registro»). */
+    fun log(ctx: Context, text: String) {
+        try {
+            val p = prefs(ctx)
+            val line = java.text.SimpleDateFormat("dd/MM HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date()) + "  " + text
+            val lines = (p.getString(KEY_LOG, "").orEmpty().split('\n').filter { it.isNotBlank() } + line).takeLast(LOG_LINES)
+            p.edit().putString(KEY_LOG, lines.joinToString("\n")).apply()
+        } catch (e: Exception) {
+        }
+    }
+
+    fun logText(ctx: Context): String = prefs(ctx).getString(KEY_LOG, "").orEmpty()
+
     /** Arranca la vigilancia (si no está ya). [onStatus] actualiza la notificación fija del servicio. */
     @Synchronized
-    fun start(ctx: Context, onStatus: (String) -> Unit) {
+    fun start(ctx: Context, origin: String, onStatus: (String) -> Unit) {
         if (isRunning) return
         val app = ctx.applicationContext
+        log(app, "Arranca la vigilancia ($origin)")
         job = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            Stats.track("vigilancia_auto", mapOf("evento" to "arranca"))
+            Stats.track("vigilancia_auto", mapOf("evento" to "arranca", "origen" to origin))
+            var since = System.currentTimeMillis()
+            var attempts = 0
             while (isActive) {
                 try {
                     if (ObdPause.isPaused(app)) {
@@ -64,12 +87,25 @@ object AutoWatch {
                         delay(RETRY_MS)
                         continue
                     }
-                    runSession(app, onStatus)
+                    // Tras encender la pantalla el Bluetooth tarda en activarse: se espera a que esté listo
+                    if (!waitBluetooth(app, onStatus)) continue
+                    attempts++
+                    runSession(app, onStatus) {
+                        log(app, "Conectado al adaptador (intento $attempts, a los ${(System.currentTimeMillis() - since) / 1000} s)")
+                        Stats.track("vigilancia_auto", mapOf("evento" to "conectada", "origen" to origin,
+                            "intentos" to attempts, "segundos" to (System.currentTimeMillis() - since) / 1000))
+                        attempts = 0
+                    }
+                    log(app, "Fin de la conexión con el adaptador")
+                    since = System.currentTimeMillis()
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     status = "Esperando al coche…"
                     onStatus(status)
+                    // Solo los primeros fallos, para no llenar el registro si el coche está apagado
+                    if (attempts == 0) { log(app, "Conexión con el adaptador perdida"); since = System.currentTimeMillis() }
+                    else if (attempts <= 3 || attempts % 30 == 0) log(app, "Intento $attempts sin conexión: ${e.message ?: e.javaClass.simpleName}")
                 } finally {
                     conn?.close()
                     conn = null
@@ -81,6 +117,27 @@ object AutoWatch {
     }
 
     private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /**
+     * Espera a que el Bluetooth esté encendido; cuando acaba de encenderse, deja unos segundos más
+     * para que termine de arrancar (si se conecta enseguida, el primer intento suele fallar).
+     */
+    @Suppress("MissingPermission")
+    private suspend fun waitBluetooth(ctx: Context, onStatus: (String) -> Unit): Boolean {
+        val bt = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return false
+        if (bt.isEnabled) return true
+        status = "Esperando a que se active el Bluetooth…"
+        onStatus(status)
+        log(ctx, "Bluetooth aún apagado: esperando")
+        val start = System.currentTimeMillis()
+        while (!bt.isEnabled) {
+            withTimeoutOrNull(2000) { wake.receive() }
+            if (System.currentTimeMillis() - start > 5 * 60_000) return false   // se reintenta desde el bucle
+        }
+        log(ctx, "Bluetooth activado a los ${(System.currentTimeMillis() - start) / 1000} s")
+        delay(BT_SETTLE_MS)
+        return true
+    }
 
     /** La pantalla ha despertado o ha vuelto el Bluetooth: reintenta la conexión sin esperar. */
     fun wakeUp() {
@@ -105,7 +162,7 @@ object AutoWatch {
     // ---------------------------------------------------------------- Una conexión
 
     @Suppress("MissingPermission")
-    private suspend fun runSession(ctx: Context, onStatus: (String) -> Unit) {
+    private suspend fun runSession(ctx: Context, onStatus: (String) -> Unit, onConnected: () -> Unit) {
         val p = prefs(ctx)
         val address = p.getString("last_device", null) ?: run {
             status = "Elige el adaptador en la app"
@@ -155,6 +212,7 @@ object AutoWatch {
 
         fun q(header: String, cmd: String): IntArray? = try { c.query(header, cmd) } catch (e: ObdTimeoutException) { null }
 
+        onConnected()
         status = "Vigilando"
         onStatus(status)
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {

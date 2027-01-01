@@ -551,7 +551,7 @@ class MainActivity : AppCompatActivity() {
         stopCanbus(updateUi = false)
         pollJob?.cancel()
         connection?.close()
-        if (handOver) MonitorService.startAuto(this)
+        if (handOver) MonitorService.startAuto(this, "app_cerrada")
         super.onDestroy()
     }
 
@@ -1654,8 +1654,10 @@ class MainActivity : AppCompatActivity() {
         val saved = prefs.getString(KEY_PINNED, null)
         if (saved != null) return saved.split('\n').filter { it.isNotBlank() }
         val byCommand = DEFAULT_PIN_COMMANDS.mapNotNull { cmd -> customPids.firstOrNull { it.command == cmd }?.key }
-        return (listOf(byCommand.getOrNull(0), byCommand.getOrNull(1), KEY_VOLT, "coolant", "intake") +
-            byCommand.drop(2) + KEY_BOOST).filterNotNull()
+        // Saturación FAP, km desde regeneración, batería, refrigerante, aire de admisión, combustible,
+        // temperatura exterior (caja CANbus) y temperatura de escape
+        return listOf(byCommand.getOrNull(0), byCommand.getOrNull(1), KEY_VOLT, "coolant", "intake", "fuel",
+            "car_temp", byCommand.getOrNull(2)).filterNotNull()
     }
 
     // ---------------------------------------------------------------- Ordenar arrastrando
@@ -4952,6 +4954,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Cerrar", null)
+            .setNeutralButton("Ver registro") { _, _ -> showAutoWatchLog() }
             .show()
         if (!prefs.getBoolean("auto_watch_info", false)) {
             prefs.edit().putBoolean("auto_watch_info", true).apply()
@@ -4967,6 +4970,22 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("Entendido", null)
                 .show()
         }
+    }
+
+    /** Lo que ha hecho la vigilancia automática (para ver si arrancó al encender la pantalla y cuándo conectó). */
+    private fun showAutoWatchLog() {
+        val text = AutoWatch.logText(this).ifBlank { "Aún no ha arrancado nunca.\n\nSi la pantalla no la arranca al encenderse, " +
+            "revisa en los ajustes de la pantalla que nando_OBD2 tenga permitido el inicio automático." }
+        AlertDialog.Builder(this)
+            .setTitle("Registro de la vigilancia automática")
+            .setMessage(text.split('\n').reversed().joinToString("\n"))   // lo último, arriba
+            .setPositiveButton("Cerrar", null)
+            .setNeutralButton("Copiar") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Registro vigilancia", text))
+                toast("Registro copiado")
+            }
+            .show()
     }
 
     /**
@@ -5382,7 +5401,7 @@ class MainActivity : AppCompatActivity() {
         private val WHEEL_ORDER = listOf("224051", "224052", "224053", "224054")
 
         /** De fábrica en la principal: saturación FAP, km desde regeneración y vida del aceite (más batería, refrigerante, admisión y turbo) */
-        private val DEFAULT_PIN_COMMANDS = listOf("223275", "223277", "224DC0")
+        private val DEFAULT_PIN_COMMANDS = listOf("223275", "223277", "22303A")
 
         /** Datos del FAP: van a su pantalla */
         private val FAP_COMMANDS = setOf(
