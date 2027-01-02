@@ -128,7 +128,10 @@ object AutoWatch {
         if (bt.isEnabled) return true
         status = "Esperando a que se active el Bluetooth…"
         onStatus(status)
-        log(ctx, "Bluetooth aún apagado: esperando")
+        // Algunas pantallas de coche dejan el Bluetooth de Android apagado al arrancar (el manos libres va
+        // en otro módulo): hasta Android 12 la app lo puede encender ella misma
+        if (enableBluetooth(ctx, bt)) log(ctx, "Bluetooth apagado: la app lo enciende")
+        else log(ctx, "Bluetooth aún apagado: esperando")
         val start = System.currentTimeMillis()
         while (!bt.isEnabled) {
             withTimeoutOrNull(2000) { wake.receive() }
@@ -137,6 +140,16 @@ object AutoWatch {
         log(ctx, "Bluetooth activado a los ${(System.currentTimeMillis() - start) / 1000} s")
         delay(BT_SETTLE_MS)
         return true
+    }
+
+    /** Enciende el Bluetooth sin preguntar (posible hasta Android 12). false si no se puede. */
+    @Suppress("DEPRECATION", "MissingPermission")
+    fun enableBluetooth(ctx: Context, bt: android.bluetooth.BluetoothAdapter): Boolean {
+        if (android.os.Build.VERSION.SDK_INT >= 33) return false
+        if (android.os.Build.VERSION.SDK_INT >= 31 &&
+            ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return false
+        return try { bt.enable() } catch (e: Exception) { false }
     }
 
     /** La pantalla ha despertado o ha vuelto el Bluetooth: reintenta la conexión sin esperar. */

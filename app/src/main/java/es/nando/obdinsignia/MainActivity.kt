@@ -408,6 +408,9 @@ class MainActivity : AppCompatActivity() {
                     add(0, MENU_VIN, 1, "Datos del vehículo (VIN)")
                     if (gmCar) add(0, MENU_DIC, 2, "Avisos en el cuadro del coche: " + if (dicEnabled()) "ACTIVADOS" else "desactivados")
                     add(0, MENU_BRAND, 5, "Marca del coche…")
+                    obdbDiscovery?.takeIf { !it.done }?.let {
+                        add(0, MENU_OBDB_NOW, 7, "Buscar ya los datos de tu ${obdbProfile?.title} (${it.progress} %)")
+                    }
                     add(0, MENU_AUTO_WATCH, 6, "Vigilancia automática: " + if (AutoWatch.enabled(this@MainActivity)) "ACTIVADA" else "desactivada")
                     add(0, MENU_IMPORT, 3, "Importar / exportar PIDs")
                     add(0, MENU_CONSOLE, 4, "Consola")
@@ -465,6 +468,10 @@ class MainActivity : AppCompatActivity() {
                         MENU_FAST_READ -> toggleFastRead()
                         MENU_DIC -> showDicSettings()
                         MENU_BRAND -> showBrandSettings()
+                        MENU_OBDB_NOW -> {
+                            obdbBoost = true
+                            toast("Buscando todos los datos de tu ${obdbProfile?.title}: mejor con el coche parado y el motor en marcha (2–3 min)")
+                        }
                         MENU_AUTO_WATCH -> showAutoWatchSettings()
                         MENU_PLAY_STORE -> showPlayStoreInvite(fromMenu = true)
                         MENU_BG_WATCH -> {
@@ -527,6 +534,12 @@ class MainActivity : AppCompatActivity() {
         startObdWatch()
         registerWakeReceiver()
         AutoWatch.appOpen = true
+        // En la pantalla del coche, «al conectar el móvil» nunca salta (el móvil va al módulo manos libres,
+        // que Android no ve): si estaba elegido, se pasa a «al encender esta pantalla»
+        if (looksLikeHeadUnit() && AutoWatch.enabled(this) && !prefs.getString(AutoWatch.KEY_CAR_BT, "").isNullOrEmpty()) {
+            prefs.edit().putString(AutoWatch.KEY_CAR_BT, "").apply()
+            AutoWatch.log(this, "Modo cambiado a «al encender esta pantalla» (pantalla de coche)")
+        }
         startSunWatch()
         if (ObdPause.isPaused(this)) setStatus("OBD libre hasta las ${ObdPause.untilText(this)}")
         else ensureBluetooth { autoConnect() }
@@ -2706,6 +2719,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!adapter.isEnabled) {
+            // Hasta Android 12 la app puede encenderlo sin preguntar, como hacen otras apps de OBD
+            if (AutoWatch.enableBluetooth(this, adapter)) {
+                lifecycleScope.launch {
+                    repeat(20) { if (!adapter.isEnabled) delay(500) }
+                    if (adapter.isEnabled) { delay(1500); then() } else toast("Activa el Bluetooth desde los ajustes")
+                }
+                return
+            }
             afterBluetoothReady = then
             try {
                 enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
@@ -3236,6 +3257,10 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var obdbProfile: ObdbProfile.Profile? = null
     @Volatile private var obdbDiscovery: ObdbDiscovery? = null
     private var obdbAnnounced = false
+    /** «Buscar ahora»: todas las pruebas seguidas, con el porcentaje en la barra de estado */
+    @Volatile private var obdbBoost = false
+    private var obdbStopped = false
+    private var obdbTicks = 0
 
     private fun screenName(id: String): String =
         if (id == SCREEN_MAKE) obdbProfile?.title ?: "Marca" else SCREEN_NAMES[id] ?: id
@@ -3247,7 +3272,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupObdb(address: String) {
         val vin = prefs.getString(KEY_VIN_PREFIX + address, null)
         val group = if (brandOf(address) == BRAND_GM) null else ObdbProfile.groupFor(this, vin)
-        val profile = group?.let { ObdbProfile.load(this, it, vin?.let { v -> Vin.decode(v).modelYear }) }
+        val profile = group?.let { ObdbProfile.load(this, it, vin) }
         val own = customPids.filter { it.source.isEmpty() }
         if (profile == null) {
             obdbProfile = null
@@ -3278,8 +3303,19 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { toast("🔎 Buscando los datos propios de tu ${profile.title}. Irán saliendo en su pestaña.") }
             Stats.track("perfil_marca", mapOf("evento" to "busqueda", "grupo" to profile.group))
         }
-        val found = try { d.step(conn, 4) } catch (e: Exception) { false }
+        // Con el coche parado se busca más deprisa; con «Buscar ahora» (menú), a tope
+        // La velocidad se mira cada 5 vueltas
+        if (obdbTicks++ % 5 == 0) {
+            obdbStopped = try { readNumber(conn, "010D") { it.getOrNull(0)?.toDouble() } == 0.0 } catch (e: Exception) { false }
+        }
+        val batch = when {
+            obdbBoost -> 30
+            obdbStopped -> 16
+            else -> 4
+        }
+        val found = try { d.step(conn, batch) } catch (e: Exception) { false }
         if (found) runOnUiThread { buildGrid() }
+        if (obdbBoost && !d.done) setStatus("Buscando datos de tu ${profile.title}: ${d.progress} %")
         if (d.done) {
             val n = d.answered.size
             runOnUiThread {
@@ -3288,8 +3324,10 @@ class MainActivity : AppCompatActivity() {
                     else "Tu ${profile.title} no contesta a los datos propios conocidos"
                 )
             }
+            if (obdbBoost) setStatus("Conectado")
+            obdbBoost = false
             Stats.track("perfil_marca", mapOf("evento" to "terminada", "grupo" to profile.group, "comandos_ok" to n,
-                "comandos" to profile.commands.size))
+                "comandos" to profile.commands.size, "modelo" to (profile.modelCode ?: "?"), "del_modelo" to profile.modelCount))
         }
     }
 
@@ -5124,10 +5162,13 @@ class MainActivity : AppCompatActivity() {
         val bonded = all.filter { d ->
             val n = try { d.name.orEmpty().uppercase() } catch (e: SecurityException) { "" }
             d.address != obd && !n.contains("OBD") && !n.contains("ELM") && !n.contains("VLINK") && !n.contains("V-LINK")
-        }.sortedBy { try { it.name ?: "" } catch (e: SecurityException) { "" } }
+        }.sortedBy { try { it.name ?: "" } catch (e: SecurityException) { "" } }.toMutableList()
         val labels = mutableListOf("Desactivada")
         val headUnit = looksLikeHeadUnit()
         labels += (if (headUnit) "✅ " else "") + "Al encender esta pantalla (pantalla Android del coche)"
+        // En la pantalla del coche el móvil se conecta a su módulo manos libres, que Android no ve: esa
+        // opción solo tiene sentido con la app en el móvil
+        if (headUnit) bonded.clear()
         labels += bonded.map { "Al conectar el móvil al Bluetooth del coche «${it.name ?: it.address}»" }
         val enabled = AutoWatch.enabled(this)
         val car = prefs.getString(AutoWatch.KEY_CAR_BT, "").orEmpty()
@@ -5520,6 +5561,7 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_BRAND = 42
         private const val MENU_PLAY_STORE = 43
         private const val MENU_AUTO_WATCH = 44
+        private const val MENU_OBDB_NOW = 45
         private const val KEY_LAUNCHES = "app_launches"
         private const val KEY_AUTO_WATCH_PROPOSED = "auto_watch_proposed"
         private const val KEY_PLAY_INVITE_AT = "play_invite_at"

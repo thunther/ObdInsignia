@@ -16,9 +16,16 @@ object ObdbProfile {
     /** Marca de los datos en [CustomPid.source] */
     const val SOURCE = "obdb"
 
-    class Profile(val group: String, val makes: List<String>, val pids: List<CustomPid>) {
-        /** Peticiones distintas (cabecera + comando), en el orden del perfil */
-        val commands: List<Pair<String, String>> = pids.map { it.header to it.command }.distinct()
+    class Profile(
+        val group: String,
+        val makes: List<String>,
+        val pids: List<CustomPid>,
+        /** Peticiones distintas (cabecera + comando) en el orden de búsqueda: primero las del modelo */
+        val commands: List<Pair<String, String>>,
+        /** Cuántas de [commands] son del modelo del bastidor (0 = no se conoce el modelo) */
+        val modelCount: Int,
+        val modelCode: String?
+    ) {
         val title: String get() = makes.firstOrNull() ?: group
     }
 
@@ -47,25 +54,35 @@ object ObdbProfile {
     }
 
     /** Carga el perfil del grupo, quitando lo que no es de ese año de modelo (si se sabe). */
-    fun load(ctx: Context, group: String, modelYear: Int?): Profile? {
-        cached?.let { if (it.group == group) return it }
+    fun load(ctx: Context, group: String, vin: String?): Profile? {
+        val modelYear = vin?.let { Vin.decode(it).modelYear }
+        val code = vin?.takeIf { it.length >= 8 }?.substring(6, 8)?.uppercase()
+        cached?.let { if (it.group == group && it.modelCode == code) return it }
         return try {
             val json = JSONObject(ctx.assets.open("obdb/$group.json").bufferedReader(Charsets.UTF_8).readText())
             val makes = json.getJSONArray("makes").let { a -> (0 until a.length()).map { a.getString(it) } }
             val pids = ArrayList<CustomPid>()
             val cmds = json.getJSONArray("commands")
+            val order = ArrayList<Pair<String, String>>()
+            val byIndex = HashMap<Int, Pair<String, String>>()
             for (i in 0 until cmds.length()) {
                 val c = cmds.getJSONObject(i)
                 if (!yearMatches(c.optJSONArray("y"), modelYear)) continue
                 val header = c.getString("h")
                 val command = c.getString("c")
+                order += header to command
+                byIndex[i] = header to command
                 val sigs = c.getJSONArray("s")
                 for (j in 0 until sigs.length()) {
                     val s = sigs.getJSONObject(j)
                     pids += CustomPid(s.getString("n"), header, command, s.getString("f"), s.optString("u"), SOURCE)
                 }
             }
-            Profile(group, makes, pids).also { cached = it }
+            // Lo del modelo del bastidor va primero (sale en menos de un minuto); luego el resto de la marca
+            val model = code?.let { json.optJSONObject("models")?.optJSONArray(it) }
+                ?.let { a -> (0 until a.length()).mapNotNull { byIndex[a.getInt(it)] } }.orEmpty()
+            val commands = (model + order).distinct()
+            Profile(group, makes, pids, commands, model.size, code).also { cached = it }
         } catch (e: Exception) {
             null
         }

@@ -3,7 +3,9 @@
 Convierte los perfiles de OBDb (https://github.com/OBDb, licencia CC BY-SA 4.0) al formato de la app.
 
 Uso:  python3 tools/obdb_import.py --download /tmp/obdb      (baja los repos de marca de OBDb)
-      python3 tools/obdb_import.py /tmp/obdb app/src/main/assets/obdb
+      python3 tools/obdb_import.py /tmp/obdb app/src/main/assets/obdb [/tmp/obdb_modelos]
+  (la tercera carpeta, opcional, con los repos de modelo: Volkswagen-Golf, Seat-Leon…, para buscar
+   primero lo del modelo del coche; se bajan con --download-models)
 
 Cada repo de marca de OBDb (p. ej. «Volkswagen-main») trae signalsets/v3/default.json. Se agrupan las
 marcas que comparten centralitas (grupo VAG, Stellantis, Renault-Dacia, Hyundai-Kia…) y se guarda un JSON
@@ -98,6 +100,50 @@ NAMES_ES = {
 }
 
 
+# Orden de búsqueda: primero lo más útil (así sale enseguida aunque la búsqueda siga en segundo plano)
+PATH_ORDER = ["Engine", "Fuel", "Fluids", "Battery", "Tires", "Climate", "Movement", "Transmission", "Emissions",
+              "Drivetrain", "Control", "Lights", "Doors", "Trips", "Stats", "Clocks", "ECU", "DTCs"]
+
+
+def path_rank(p):
+    top = p.split(".")[0]
+    rank = PATH_ORDER.index(top) if top in PATH_ORDER else len(PATH_ORDER)
+    return rank * 10 + (5 if "." in p else 0)   # Battery.Cells/Modules (cientos de celdas) después de Battery
+
+
+# Modelos del grupo VAG por los caracteres 7 y 8 del bastidor → repos de modelo de OBDb.
+# Sirve para buscar primero lo de ese modelo (si el código no cuadra, solo cambia el orden).
+VAG_MODELS = {
+    "1K": ["Volkswagen-Golf", "Volkswagen-Jetta"], "5K": ["Volkswagen-Golf"], "AU": ["Volkswagen-Golf", "Volkswagen-e-Golf"],
+    "BA": ["Volkswagen-Golf"], "5G": ["Volkswagen-Golf"], "CD": ["Volkswagen-Golf"],
+    "6R": ["Volkswagen-Polo"], "6C": ["Volkswagen-Polo"], "AW": ["Volkswagen-Polo"], "9N": ["Volkswagen-Polo"],
+    "3C": ["Volkswagen-Passat"], "3G": ["Volkswagen-Passat", "Volkswagen-Arteon"], "3H": ["Volkswagen-Arteon"],
+    "5N": ["Volkswagen-Tiguan"], "AD": ["Volkswagen-Tiguan"], "BJ": ["Volkswagen-Tiguan"], "CT": ["Volkswagen-Tiguan"],
+    "A1": ["Volkswagen-T-Roc"], "D1": ["Volkswagen-T-Roc"], "C1": ["Volkswagen-T-Cross"], "CS": ["Volkswagen-Taigo"],
+    "1T": ["Volkswagen-Touran"], "5T": ["Volkswagen-Touran"],
+    "AA": ["Volkswagen-Up", "Volkswagen-e-Up", "Seat-Mii", "SEAT-Mii"],
+    "2K": ["Volkswagen-Caddy"], "SA": ["Volkswagen-Caddy"], "SB": ["Volkswagen-Caddy"],
+    "7H": ["Volkswagen-Transporter"], "7J": ["Volkswagen-Transporter"], "SG": ["Volkswagen-Transporter", "Volkswagen-Multivan"],
+    "ST": ["Volkswagen-Multivan"], "7L": ["Volkswagen-Touareg"], "7P": ["Volkswagen-Touareg"], "CR": ["Volkswagen-Touareg"],
+    "16": ["Volkswagen-Jetta", "Volkswagen-Beetle"], "BU": ["Volkswagen-Jetta"], "7N": ["Volkswagen-Sharan", "Seat-Alhambra"],
+    "13": ["Volkswagen-Scirocco"], "5C": ["Volkswagen-Beetle"], "2H": ["Volkswagen-Amarok"],
+    "2E": ["Volkswagen-Crafter"], "SY": ["Volkswagen-Crafter"], "SZ": ["Volkswagen-Crafter"],
+    "E1": ["Volkswagen-ID3"], "E2": ["Volkswagen-ID.4"], "E3": ["Volkswagen-ID.4"],
+    "1P": ["Seat-Leon"], "5F": ["Seat-Leon"], "KL": ["Seat-Leon", "Cupra-Leon"], "6J": ["Seat-Ibiza"], "6P": ["Seat-Ibiza"],
+    "KJ": ["Seat-Ibiza", "Seat-Arona", "SEAT-Arona"], "KH": ["Seat-Ateca", "SEAT-Ateca", "Cupra-Ateca"],
+    "KN": ["Seat-Tarraco", "SEAT-Tarraco"], "K1": ["Cupra-Born"], "KM": ["Cupra-Formentor"],
+    "1Z": ["Skoda-Octavia"], "5E": ["Skoda-Octavia"], "NX": ["Skoda-Octavia"], "5J": ["Skoda-Fabia"], "NJ": ["Skoda-Fabia"],
+    "PJ": ["Skoda-Fabia"], "3T": ["Skoda-Superb"], "3V": ["Skoda-Superb"], "NS": ["Skoda-Kodiaq"], "NU": ["Skoda-Karoq"],
+    "NW": ["Skoda-Kamiq", "Skoda-Scala"], "5A": ["Skoda-Enyaq"], "NH": ["Skoda-Rapid"],
+    "8X": ["Audi-A1"], "GB": ["Audi-A1"], "8P": ["Audi-A3", "Audi-S3"], "8V": ["Audi-A3", "Audi-S3"], "8Y": ["Audi-A3", "Audi-S3"],
+    "8K": ["Audi-A4"], "8W": ["Audi-A4"], "8T": ["Audi-A5"], "F5": ["Audi-A5"], "4F": ["Audi-A6"], "4G": ["Audi-A6", "Audi-A7"],
+    "4A": ["Audi-A6"], "4K": ["Audi-A7"], "GA": ["Audi-Q2"], "8U": ["Audi-Q3"], "F3": ["Audi-Q3"], "FZ": ["Audi-Q4-e-tron"],
+    "8R": ["Audi-Q5"], "FY": ["Audi-Q5"], "4L": ["Audi-Q7"], "4M": ["Audi-Q7", "Audi-Q8"], "GE": ["Audi-e-tron"],
+    "FW": ["Audi-e-tron-GT"], "8J": ["Audi-TT"], "FV": ["Audi-TT"],
+}
+MODELS = {"vag": VAG_MODELS}
+
+
 def num(v):
     return ("%g" % v) if isinstance(v, float) else str(v)
 
@@ -131,7 +177,7 @@ def supported(c):
     return hdr.upper(), (svc + pid).upper()
 
 
-def main(src, out):
+def main(src, out, models_dir=None):
     os.makedirs(out, exist_ok=True)
     index = {}
     for group, (makes, wmis) in GROUPS.items():
@@ -164,8 +210,26 @@ def main(src, out):
         commands = [v for v in cmds.values() if v["s"]]
         if not commands:
             continue
+        commands.sort(key=lambda v: min(path_rank(x["p"]) for x in v["s"]))
         data = {"group": group, "makes": found, "wmi": wmis,
                 "source": "OBDb (github.com/OBDb), CC BY-SA 4.0", "commands": commands}
+        # Peticiones de cada modelo (repos de modelo de OBDb), por código de modelo del bastidor
+        models = {}
+        position = {(v["h"], v["c"]): i for i, v in enumerate(commands)}
+        for code, repos in MODELS.get(group, {}).items():
+            keys = []
+            for repo in repos:
+                f = os.path.join(models_dir or "", repo + "-main", "signalsets", "v3", "default.json")
+                if not models_dir or not os.path.exists(f):
+                    continue
+                for c in json.load(open(f, encoding="utf-8"))["commands"]:
+                    k = supported(c)
+                    if k and k in position and position[k] not in keys:
+                        keys.append(position[k])
+            if keys:
+                models[code] = sorted(keys)     # posiciones en «commands»
+        if models:
+            data["models"] = models
         text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         open(os.path.join(out, group + ".json"), "w", encoding="utf-8").write(text)
         index[group] = {"makes": found, "wmi": wmis, "commands": len(commands),
@@ -190,8 +254,23 @@ def download(dest):
                 print("no", make, e)
 
 
+def download_models(dest):
+    import io, urllib.request, zipfile
+    os.makedirs(dest, exist_ok=True)
+    repos = sorted({r for table in MODELS.values() for rs in table.values() for r in rs})
+    for repo in repos:
+        try:
+            data = urllib.request.urlopen("https://codeload.github.com/OBDb/%s/zip/refs/heads/main" % repo, timeout=60).read()
+            zipfile.ZipFile(io.BytesIO(data)).extractall(dest)
+            print("ok", repo)
+        except Exception as e:
+            print("no", repo, e)
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--download":
+    if sys.argv[1] == "--download-models":
+        download_models(sys.argv[2])
+    elif sys.argv[1] == "--download":
         download(sys.argv[2])
     else:
-        main(sys.argv[1], sys.argv[2])
+        main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
