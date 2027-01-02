@@ -672,7 +672,7 @@ class MainActivity : AppCompatActivity() {
         for (id in screens) {
             val selected = id == currentScreen
             val b = Button(this).apply {
-                text = SCREEN_NAMES[id]
+                text = screenName(id)
                 isAllCaps = false
                 textSize = 13f
                 setTextColor(if (selected) Color.BLACK else Color.WHITE)
@@ -1659,6 +1659,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun customHome(c: CustomPid): String = when {
+        c.source == ObdbProfile.SOURCE -> SCREEN_MAKE
         CustomPidStore.isEv(c) -> SCREEN_EV
         c.command in FAP_COMMANDS -> SCREEN_FAP
         c.command in ENGINE_COMMANDS && c.header == "7E0" -> SCREEN_ENGINE
@@ -1748,7 +1749,7 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putString(PLACE_PREFIX + key, section).apply()
         placements = placements + (key to section)
         buildGrid()
-        toast("Movido a «${SCREEN_NAMES[section]}»")
+        toast("Movido a «${screenName(section)}»")
     }
 
     /** Pulsación larga: mostrar/quitar de la principal, cambiar de sección o borrar. */
@@ -1771,7 +1772,7 @@ class MainActivity : AppCompatActivity() {
             buildGrid()
             toast("Mantén pulsada una casilla y arrástrala a su nuevo sitio")
         })
-        for (sec in SECTIONS.filter { it != home }) actions.add("Mover a «${SCREEN_NAMES[sec]}»" to { moveTile(key, sec) })
+        for (sec in SECTIONS.filter { it != home }) actions.add("Mover a «${screenName(sec)}»" to { moveTile(key, sec) })
         if (custom != null) actions.add("Borrar" to { confirmDelete(custom) })
         AlertDialog.Builder(this)
             .setTitle(label)
@@ -2803,6 +2804,7 @@ class MainActivity : AppCompatActivity() {
                 probeEvOnce(conn, device.address)
                 refreshBrand(rebuild = true)
                 checkEvReport(device.address)
+                setupObdb(device.address)
                 resetFastStats()
                 pollLoop(conn, baroKpa)
             } catch (e: CancellationException) {
@@ -3213,6 +3215,7 @@ class MainActivity : AppCompatActivity() {
     private fun screenAvailable(screen: String): Boolean = when (screen) {
         in GM_SCREENS -> gmCar
         SCREEN_EV -> evCar
+        SCREEN_MAKE -> obdbDiscovery?.answered?.isNotEmpty() == true
         SCREEN_FAP -> !evCar
         else -> true
     }
@@ -3226,6 +3229,68 @@ class MainActivity : AppCompatActivity() {
         val vin = prefs.getString(KEY_VIN_PREFIX + address, null)
         if (!vin.isNullOrEmpty() && vin.take(3) in BYD_WMI) return true
         return prefs.getString(KEY_EV_PROBE + address, null) == "si"
+    }
+
+    // ---------------------------------------------------------------- Perfiles de marca (OBDb)
+
+    @Volatile private var obdbProfile: ObdbProfile.Profile? = null
+    @Volatile private var obdbDiscovery: ObdbDiscovery? = null
+    private var obdbAnnounced = false
+
+    private fun screenName(id: String): String =
+        if (id == SCREEN_MAKE) obdbProfile?.title ?: "Marca" else SCREEN_NAMES[id] ?: id
+
+    /**
+     * Si la marca del bastidor tiene perfil de OBDb, añade sus datos (ocultos hasta que el coche los
+     * contesta) y prepara la búsqueda. No en Opel/GM, que ya tienen los suyos.
+     */
+    private fun setupObdb(address: String) {
+        val vin = prefs.getString(KEY_VIN_PREFIX + address, null)
+        val group = if (brandOf(address) == BRAND_GM) null else ObdbProfile.groupFor(this, vin)
+        val profile = group?.let { ObdbProfile.load(this, it, vin?.let { v -> Vin.decode(v).modelYear }) }
+        val own = customPids.filter { it.source.isEmpty() }
+        if (profile == null) {
+            obdbProfile = null
+            obdbDiscovery = null
+            if (own.size != customPids.size) {
+                customPids = own
+                runOnUiThread { buildGrid() }
+            }
+            return
+        }
+        // Lo que ya tiene la app (p. ej. la batería de BYD) no se repite
+        val ownCmds = own.map { it.header + it.command }.toSet()
+        customPids = own + profile.pids.filter { it.header + it.command !in ownCmds }
+        val car = (prefs.getString(KEY_CAR_FP + address, null) ?: address).hashCode().toUInt().toString(16)
+        obdbProfile = profile
+        obdbDiscovery = ObdbDiscovery(this, car, profile)
+        obdbAnnounced = false
+        runOnUiThread { buildGrid() }
+    }
+
+    /** Unas pocas pruebas del perfil por vuelta de lectura, hasta terminar (solo la primera vez por coche). */
+    private fun obdbTick(conn: ObdConnection) {
+        val d = obdbDiscovery ?: return
+        if (d.done) return
+        val profile = obdbProfile ?: return
+        if (!obdbAnnounced) {
+            obdbAnnounced = true
+            runOnUiThread { toast("🔎 Buscando los datos propios de tu ${profile.title}. Irán saliendo en su pestaña.") }
+            Stats.track("perfil_marca", mapOf("evento" to "busqueda", "grupo" to profile.group))
+        }
+        val found = try { d.step(conn, 4) } catch (e: Exception) { false }
+        if (found) runOnUiThread { buildGrid() }
+        if (d.done) {
+            val n = d.answered.size
+            runOnUiThread {
+                toast(
+                    if (n > 0) "✅ Tu ${profile.title} contesta $n datos propios: los tienes en la pestaña «${profile.title}»"
+                    else "Tu ${profile.title} no contesta a los datos propios conocidos"
+                )
+            }
+            Stats.track("perfil_marca", mapOf("evento" to "terminada", "grupo" to profile.group, "comandos_ok" to n,
+                "comandos" to profile.commands.size))
+        }
     }
 
     // ---------------------------------------------------------------- Registros de coches eléctricos
@@ -3708,6 +3773,7 @@ class MainActivity : AppCompatActivity() {
                 evReportWanted = false
                 runEvReport(conn)
             }
+            obdbTick(conn)
 
             // Testigos de aceite: se revisan los códigos de avería cada 10 s
             if (System.currentTimeMillis() - lastOilCheck > OIL_CHECK_MS) {
@@ -3792,13 +3858,17 @@ class MainActivity : AppCompatActivity() {
 
             val readings = HashMap<String, Double>()
             val noData = mutableListOf<CustomPid>()
+            // Varios datos salen de la misma respuesta (perfiles de OBDb): se pide una sola vez por vuelta
+            val answers = HashMap<String, IntArray?>()
             for (c in customPids) {
                 // Solo se piden los de la pantalla a la vista, salvo los que vigilan el FAP
                 if (!isVisible(c.key, customHome(c)) && c.command !in RegenMonitor.WATCHED) continue
                 if (hiddenByVehicle(c) || isUnsupported(c)) continue
                 var value: Double? = null
                 val text = try {
-                    val bytes = conn.query(c.header, c.command)
+                    val cacheKey = c.header + ":" + c.command
+                    val bytes = if (answers.containsKey(cacheKey)) answers[cacheKey]
+                        else conn.query(c.header, c.command).also { answers[cacheKey] = it }
                     if (bytes == null) {
                         noData.add(c)
                         "N/D"
@@ -4136,7 +4206,7 @@ class MainActivity : AppCompatActivity() {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "nando_OBD2 · PIDs personalizados")
-            putExtra(Intent.EXTRA_TEXT, PidImport.toCsv(customPids))
+            putExtra(Intent.EXTRA_TEXT, PidImport.toCsv(customPids.filter { it.source.isEmpty() }))
         }
         try {
             startActivity(Intent.createChooser(send, "Exportar PIDs"))
@@ -4342,10 +4412,12 @@ class MainActivity : AppCompatActivity() {
     private fun hiddenByVehicle(c: CustomPid) =
         (c.command == OIL_PRESSURE_CMD && oilSensorType == OilSensorType.SWITCH) ||
             (!gmCar && isGmOnly(c)) ||
-            (!evCar && CustomPidStore.isEv(c))
+            (!evCar && CustomPidStore.isEv(c)) ||
+            (c.source == ObdbProfile.SOURCE && obdbDiscovery?.isAnswered(c) != true)
 
     /** Datos incluidos de serie que solo existen en Opel / GM (DIDs 22xxxx y módulos GMLAN 24x). Los PID que añade el usuario se respetan. */
-    private fun isGmOnly(c: CustomPid) = c.header.startsWith("24") || CustomPidStore.known(c.header, c.command) != null
+    private fun isGmOnly(c: CustomPid) = c.source.isEmpty() &&
+        (c.header.startsWith("24") || CustomPidStore.known(c.header, c.command) != null)
 
     private fun hasRealtimeOilSource() =
         oilSensorType != OilSensorType.PRESSURE && oilPressureSource != null
@@ -5530,7 +5602,9 @@ class MainActivity : AppCompatActivity() {
         private const val SCREEN_ENGINE = "engine"
         private const val SCREEN_CAND = "cand"
         private const val SCREEN_EV = "ev"
-        private val SCREENS = listOf(SCREEN_MAIN, SCREEN_EV, SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
+        /** Datos del perfil de OBDb de la marca (VW, Renault, Toyota…) */
+        private const val SCREEN_MAKE = "marca"
+        private val SCREENS = listOf(SCREEN_MAIN, SCREEN_EV, SCREEN_MAKE, SCREEN_FAP, SCREEN_BAT, SCREEN_ABS, SCREEN_ENGINE, SCREEN_OTHER)
         private val SCREEN_NAMES = mapOf(
             SCREEN_MAIN to "Principal", SCREEN_FAP to "FAP", SCREEN_BAT to "Batería", SCREEN_ABS to "Frenos",
             SCREEN_ENGINE to "Motor", SCREEN_OTHER to "Otros", SCREEN_CAND to "Detectados", SCREEN_EV to "Batería EV"

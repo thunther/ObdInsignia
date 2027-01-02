@@ -277,6 +277,18 @@ class ObdConnection(private val device: BluetoothDevice) {
         return ObdParser.dataBytes(raw, command)
     }
 
+    /**
+     * Respuesta en texto tal cual (para el perfil de OBDb: NO DATA = no hay centralita, 7F = está pero no
+     * tiene ese dato). "" si no contesta a tiempo.
+     */
+    @Synchronized
+    fun queryText(header: String, command: String, timeoutMs: Long = 800): String = try {
+        setHeader(header)
+        send(command, timeoutMs)
+    } catch (e: ObdTimeoutException) {
+        ""
+    }
+
     /** Hasta 6 PID del modo 01 en una sola petición (lectura rápida). null = respuesta que no se entiende. */
     @Synchronized
     fun queryMulti(header: String, pids: List<Int>, timeoutMs: Long = 3000): Map<Int, IntArray>? {

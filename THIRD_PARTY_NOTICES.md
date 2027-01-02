@@ -30,5 +30,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ## OBDb — licencia CC BY-SA 4.0
-https://github.com/OBDb — los PIDs de la centralita GM proceden de esta base de datos abierta.
+https://github.com/OBDb — base de datos abierta de parámetros OBD, escrita por voluntarios y patrocinada por Clutch Engineering.
 https://creativecommons.org/licenses/by-sa/4.0/
+
+nando_OBD2 incluye datos de OBDb:
+- Los PIDs de la centralita GM de `Pids.kt`.
+- Los perfiles por marca de `app/src/main/assets/obdb/*.json` (grupo VAG, Stellantis, Renault-Dacia, Toyota,
+  Hyundai-Kia, Ford, Nissan, BYD, MG, Mercedes-Benz, Volvo y Mazda), generados con `tools/obdb_import.py` a partir
+  de los repositorios de cada marca (`signalsets/v3/default.json`). Cambios hechos: se conservan solo los datos que la
+  app sabe pedir (CAN de 11 bits, servicios 22 y 21), cada dato se reescribe como fórmula de la app y los nombres más
+  habituales se traducen al español.
+
+Esos datos adaptados se distribuyen con la misma licencia CC BY-SA 4.0.

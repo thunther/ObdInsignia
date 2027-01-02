@@ -1,0 +1,183 @@
+{
+ "vag": {
+  "makes": [
+   "Volkswagen",
+   "SEAT",
+   "Cupra",
+   "Skoda",
+   "Audi"
+  ],
+  "wmi": [
+   "WVW",
+   "WV1",
+   "WV2",
+   "WVG",
+   "VSS",
+   "TMB",
+   "WAU",
+   "WUA",
+   "TRU"
+  ],
+  "commands": 1473,
+  "signals": 2415
+ },
+ "stellantis": {
+  "makes": [
+   "Peugeot",
+   "Citroen",
+   "Fiat",
+   "VauxhallOpel"
+  ],
+  "wmi": [
+   "VF3",
+   "VR3",
+   "VF7",
+   "VR7",
+   "ZFA",
+   "ZFC",
+   "W0V"
+  ],
+  "commands": 575,
+  "signals": 917
+ },
+ "renault": {
+  "makes": [
+   "Renault",
+   "Dacia"
+  ],
+  "wmi": [
+   "VF1",
+   "VF6",
+   "UU1",
+   "VGA"
+  ],
+  "commands": 743,
+  "signals": 951
+ },
+ "toyota": {
+  "makes": [
+   "Toyota"
+  ],
+  "wmi": [
+   "JTD",
+   "JTE",
+   "JTH",
+   "JTM",
+   "JTN",
+   "JTK",
+   "JTJ",
+   "SB1",
+   "VNK",
+   "NMT"
+  ],
+  "commands": 552,
+  "signals": 1555
+ },
+ "hyundai_kia": {
+  "makes": [
+   "Hyundai",
+   "Kia"
+  ],
+  "wmi": [
+   "KMH",
+   "KMF",
+   "TMA",
+   "NLH",
+   "KNA",
+   "KNE",
+   "KND",
+   "U5Y",
+   "U6Y"
+  ],
+  "commands": 157,
+  "signals": 1805
+ },
+ "ford": {
+  "makes": [
+   "Ford"
+  ],
+  "wmi": [
+   "WF0",
+   "1FA",
+   "1FM",
+   "1FT",
+   "3FA",
+   "NM0"
+  ],
+  "commands": 440,
+  "signals": 542
+ },
+ "nissan": {
+  "makes": [
+   "Nissan"
+  ],
+  "wmi": [
+   "SJN",
+   "VSK",
+   "JN1",
+   "JN8",
+   "VWA"
+  ],
+  "commands": 33,
+  "signals": 53
+ },
+ "byd": {
+  "makes": [
+   "BYD"
+  ],
+  "wmi": [
+   "LGX",
+   "LC0"
+  ],
+  "commands": 238,
+  "signals": 247
+ },
+ "mg": {
+  "makes": [
+   "MG"
+  ],
+  "wmi": [
+   "LSJ",
+   "SDP"
+  ],
+  "commands": 181,
+  "signals": 308
+ },
+ "mercedes": {
+  "makes": [
+   "Mercedes-Benz"
+  ],
+  "wmi": [
+   "WDD",
+   "WDB",
+   "W1K",
+   "W1N",
+   "WDC"
+  ],
+  "commands": 10,
+  "signals": 26
+ },
+ "volvo": {
+  "makes": [
+   "Volvo"
+  ],
+  "wmi": [
+   "YV1",
+   "YV4",
+   "LVY"
+  ],
+  "commands": 389,
+  "signals": 525
+ },
+ "mazda": {
+  "makes": [
+   "Mazda"
+  ],
+  "wmi": [
+   "JMZ",
+   "JM1"
+  ],
+  "commands": 860,
+  "signals": 1225
+ }
+}

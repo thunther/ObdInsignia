@@ -60,7 +60,9 @@ data class CustomPid(
     val header: String,
     val command: String,
     val formula: String,
-    val unit: String
+    val unit: String,
+    /** "" = de la app o del usuario; [ObdbProfile.SOURCE] = perfil de la marca (no se guarda) */
+    val source: String = ""
 ) {
     val key: String get() = "c:$header:$command:$name"
 
@@ -254,7 +256,7 @@ object CustomPidStore {
 
     fun save(ctx: Context, list: List<CustomPid>) {
         val arr = JSONArray()
-        for (p in list) {
+        for (p in list.filter { it.source.isEmpty() }) {
             arr.put(
                 JSONObject()
                     .put("name", p.name)
